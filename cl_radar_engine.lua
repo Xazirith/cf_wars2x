@@ -1,151 +1,392 @@
--- Directional radar backend for Wraith ARS 2X. The original resource and its
--- UI remain subject to the MIT license and attribution in LICENSE.
-local cfg = CONFIG.radarEngine
-local antennaNames = { 'front', 'rear' }
+-- Directional acquisition backend for WolfKnight's MIT-licensed Wraith ARS 2X.
+local cfg, M = CONFIG.radarEngine, RADAR_ENGINE_MATH
+local names = { 'front', 'rear' }
 local pool, results = {}, { front = {}, rear = {} }
-local selected = { front = nil, rear = nil }
-local lastDiscovery, lastVehicle = 0, 0
+local state = { front = {}, rear = {} }
+local lastDiscovery, lastVehicle, lastVehicleIdentity, lastRole = nil, nil, nil, nil
+local generation = 0
+local orphaned, outstanding = {}, { front = 0, rear = 0 }
+-- Bound all native handles, including tests being drained after invalidation.
+local maxOutstanding = cfg.obstruction.maxProbesPerTick * 8
 
-local function dot(a, b)
-    return a.x * b.x + a.y * b.y + a.z * b.z
+-- A shape-test handle must be polled to completion even if its target or
+-- antenna was invalidated. Discard its result without affecting any return.
+local function abandon(entry)
+    if not entry or not entry.pending then return end
+    for _, probe in pairs(entry.pending) do
+        if not probe.done then orphaned[#orphaned+1] = probe end
+    end
+    entry.pending = nil
+end
+
+local function drainOrphans(now)
+    for i = #orphaned, 1, -1 do
+        local probe = orphaned[i]
+        local status = GetShapeTestResultIncludingMaterial(probe.handle)
+        if status ~= 1 or now < probe.started or now - probe.started > cfg.obstruction.timeout * 4 then
+            table.remove(orphaned, i)
+            outstanding[probe.antenna] = outstanding[probe.antenna] - 1
+        end
+    end
+end
+
+local function resetAntenna(ant)
+    if state[ant].probes then
+        for _, entry in pairs(state[ant].probes) do abandon(entry) end
+    end
+    state[ant] = { probes = {}, traffic = {} }
+    results[ant] = {}
+    -- These are transient readings, not the separately stored locked speed.
+    RADAR:SetAntennaData(ant, nil, nil)
+    RADAR:SetAntennaFastData(ant, nil, nil)
+end
+resetAntenna('front'); resetAntenna('rear')
+
+local function validVehicle(v, identity)
+    if not v or v == 0 or not DoesEntityExist(v) or not IsEntityAVehicle(v) then return false end
+    if not identity then return true end
+    if GetEntityModel(v) ~= identity.model then return false end
+    local networked = NetworkGetEntityIsNetworked(v)
+    if networked ~= identity.networked then return false end
+    return not networked or NetworkGetNetworkIdFromEntity(v) == identity.netid
+end
+
+local function identity(v)
+    local networked = NetworkGetEntityIsNetworked(v)
+    return { model = GetEntityModel(v), networked = networked,
+             netid = networked and NetworkGetNetworkIdFromEntity(v) or nil }
 end
 
 local function transmission(ant)
-    local vehicle = PLY.veh
-    local ac = cfg.antennas[ant]
+    local vehicle, ac = PLY.veh, cfg.antennas[ant]
     local profile = ac and cfg.profiles[ac.profile]
-    if not profile or not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then return nil end
+    if not profile or not validVehicle(vehicle) then return nil end
     local pos = GetOffsetFromEntityInWorldCoords(vehicle, ac.offset.x, ac.offset.y, ac.offset.z)
-    local forward = GetEntityForwardVector(vehicle)
-    local sign = ant == 'front' and 1 or -1
-    return {
-        vehicle = vehicle, antenna = ant, position = pos,
-        direction = { x = forward.x * sign, y = forward.y * sign, z = forward.z * sign },
-        band = profile.band, frequencyGHz = profile.frequencyGHz, power = profile.power,
+    local forward, sign = GetEntityForwardVector(vehicle), ant == 'front' and 1 or -1
+    return { vehicle = vehicle, antenna = ant, position = pos,
+        direction = { x=forward.x*sign, y=forward.y*sign, z=forward.z*sign },
+        band = profile.band, frequencyGHz = profile.frequencyGHz, power = profile.power, sensitivity = profile.sensitivity,
         beamWidth = profile.beamWidth, offAxis = profile.offAxis, range = profile.range,
         transmitting = PLY:CanViewRadar() and RADAR:IsPowerOn() and not RADAR:IsPoweringUp()
-            and RADAR:IsAntennaTransmitting(ant), profile = ac.profile
-    }
+            and RADAR:IsAntennaTransmitting(ant), profile = ac.profile }
 end
 
--- Local client snapshot only: no network entities or broadcast are created.
 exports('GetRadarTransmissions', function()
     local out = {}
-    for _, ant in ipairs(antennaNames) do
-        local tx = transmission(ant)
-        if tx then out[#out + 1] = tx end
-    end
+    for _, ant in ipairs(names) do local tx = transmission(ant); if tx then out[#out+1] = tx end end
     return out
 end)
-
 exports('SetRadarAntennaProfile', function(ant, profile)
     if not cfg.antennas[ant] or not cfg.profiles[profile] then return false end
     cfg.antennas[ant].profile = profile
-    selected[ant] = nil
+    resetAntenna(ant)
     return true
 end)
 
 local function discover(vehicle, now)
     local maxRange = 0
-    for _, a in pairs(cfg.antennas) do
-        local p = cfg.profiles[a.profile]
+    for _, ant in ipairs(names) do
+        local ac = cfg.antennas[ant]
+        local p = ac and cfg.profiles[ac.profile]
         if p then maxRange = math.max(maxRange, p.range) end
     end
-    local origin = GetEntityCoords(vehicle)
-    local nextPool = {}
+    local origin, nextPool = GetEntityCoords(vehicle), {}
     for v in UTIL:EnumerateVehicles() do
-        if v ~= vehicle and DoesEntityExist(v) and RADAR:IsVehicleValid(v) then
-            local d = GetEntityCoords(v) - origin
-            if dot(d, d) <= (maxRange + 10.0) ^ 2 then nextPool[#nextPool + 1] = v end
+        if v ~= vehicle and validVehicle(v) and M.distance2(GetEntityCoords(v), origin) <= (maxRange + 10.0)^2
+            and RADAR:IsVehicleValid(v) then
+            nextPool[#nextPool+1] = { veh = v, identity = identity(v) }
         end
     end
     pool, lastDiscovery = nextPool, now
-end
-
-local function measure(tx, target, profile, old)
-    if not DoesEntityExist(target) then return nil end
-    local pos = GetEntityCoords(target)
-    local delta = pos - tx.position
-    local distance = math.sqrt(dot(delta, delta))
-    if distance < 1.0 or distance > profile.range then return nil end
-    local unit = { x = delta.x / distance, y = delta.y / distance, z = delta.z / distance }
-    local cosine = math.max(-1.0, math.min(1.0, dot(unit, tx.direction)))
-    local half = math.rad(profile.beamWidth * 0.5)
-    local angle = math.acos(cosine)
-    if half <= 0 or angle > half then return nil end
-    local patrolVelocity, targetVelocity = GetEntityVelocity(tx.vehicle), GetEntityVelocity(target)
-    local relative = { x = targetVelocity.x - patrolVelocity.x, y = targetVelocity.y - patrolVelocity.y, z = targetVelocity.z - patrolVelocity.z }
-    local radial = dot(relative, unit)
-    -- Compensate the signed patrol radial velocity; retain target cosine error.
-    local measured = math.abs(radial + dot(patrolVelocity, unit))
-    if measured < 0.1 then return nil end
-    local heading = GetEntityForwardVector(target)
-    local same = dot(heading, GetEntityForwardVector(tx.vehicle)) >= 0
-    local lane = same and 'same' or 'opp'
-    if distance > profile.range * RADAR:GetSettingValue(lane) then return nil end
-    if not RADAR:CheckVehicleDataFitsMode(tx.antenna, lane) then return nil end
-    -- Geometry is a return filter, never candidate discovery. GTA's LOS test
-    -- includes world and vehicles; an obstructed path is rejected.
-    if not HasEntityClearLosToEntity(tx.vehicle, target, 15) then return nil end
-    local _, size = RADAR:GetDynamicRadius(target)
-    local reflectivity = math.max(0.25, size / 9.0)
-    local angular = math.exp(-profile.offAxis * (angle / half) ^ 2)
-    local signal = profile.power * profile.sensitivity * reflectivity * angular / (1.0 + (distance / 50.0) ^ 2)
-    local threshold = old == target and cfg.releaseThreshold or cfg.acquireThreshold
-    if signal < threshold then return nil end
-    return { veh = target, speed = measured, size = signal, signal = signal,
-        rayType = lane, dir = radial < 0 and 1 or 2 }
-end
-
-local function process(vehicle)
-    for _, ant in ipairs(antennaNames) do
-        local tx, found = transmission(ant), {}
-        if tx and tx.transmitting and RADAR:CanPerformMainTask() then
-            local profile = cfg.profiles[tx.profile]
-            for _, target in ipairs(pool) do
-                local hit = measure(tx, target, profile, selected[ant])
-                if hit then found[#found + 1] = hit end
-            end
-            table.sort(found, function(a, b) return a.signal > b.signal end)
-            local strongest = found[1]
-            if strongest and selected[ant] and strongest.veh ~= selected[ant] then
-                for _, hit in ipairs(found) do
-                    if hit.veh == selected[ant] and strongest.signal < hit.signal * cfg.switchRatio then
-                        strongest = hit
-                        break
-                    end
-                end
-            end
-            local fastest
-            if strongest and RADAR:IsFastDisplayEnabled() then
-                for _, hit in ipairs(found) do
-                    if hit.veh ~= strongest.veh and hit.signal < strongest.signal and hit.speed > strongest.speed + 1.0
-                        and (not fastest or hit.speed > fastest.speed) then fastest = hit end
-                end
-            end
-            selected[ant] = strongest and strongest.veh or nil
-            results[ant] = { strongest, fastest }
-        else
-            selected[ant], results[ant] = nil, {}
-        end
+    -- Drop cached tests and direction state for vehicles no longer in range.
+    local present = {}; for _, candidate in ipairs(pool) do present[candidate.veh] = true end
+    for _, ant in ipairs(names) do
+        for v in pairs(state[ant].probes) do if not present[v] then abandon(state[ant].probes[v]); state[ant].probes[v] = nil end end
+        for v in pairs(state[ant].traffic) do if not present[v] then state[ant].traffic[v] = nil end end
     end
 end
 
--- Replace only the acquisition entry points; the existing UI and sync remain.
-function RADAR:RunThreads()
-    if PLY:CanViewRadar() and self:CanPerformMainTask() and self:IsEitherAntennaOn() then
-        local vehicle, now = PLY.veh, GetGameTimer()
-        if vehicle ~= lastVehicle then
-            pool, selected = {}, { front = nil, rear = nil }
-            lastVehicle, lastDiscovery = vehicle, 0
+-- A return requires a clear path on at least one sample. The target itself is
+-- not an obstruction; any other collision blocks that sample.
+local function sampleFactor(hit, entity, material, target)
+    if hit == false or hit == 0 or hit == nil or entity == target then return 1.0 end
+    return 0.0
+end
+
+local function poll(entry, target, now)
+    if not entry.pending then return end
+    for _, probe in pairs(entry.pending) do
+        if not probe.done then
+            local status, hit, _, _, material, entity = GetShapeTestResultIncludingMaterial(probe.handle)
+            if status ~= 1 then outstanding[probe.antenna] = outstanding[probe.antenna] - 1 end
+            if status == 2 and now >= probe.started and now - probe.started <= cfg.obstruction.maxAge then
+                probe.done, probe.factor = true, sampleFactor(hit, entity, material, target)
+                -- A single clear sample establishes partial visibility. Publish it
+                -- immediately, but continue draining the other native handle.
+                if probe.factor == 1.0 then
+                    entry.factor, entry.at = 1.0, now
+                    entry.from, entry.to = entry.pendingFrom, entry.pendingTo
+                end
+            elseif status == 0 or status == 2 or now < probe.started or now - probe.started > cfg.obstruction.timeout then
+                if status == 1 then orphaned[#orphaned+1] = probe end
+                probe.done, probe.failed = true, true
+            end
         end
-        if lastDiscovery == 0 or now - lastDiscovery >= cfg.discoveryInterval then discover(vehicle, now) end
-        process(vehicle)
+    end
+    local a, b = entry.pending[1], entry.pending[2]
+    if a and b and a.done and b.done then
+        if not a.failed and not b.failed and a.factor == 0 and b.factor == 0 then
+            entry.factor, entry.at = 0.0, now
+            entry.from, entry.to = entry.pendingFrom, entry.pendingTo
+        end
+        entry.pending, entry.pendingFrom, entry.pendingTo = nil, nil, nil
+    end
+end
+
+-- Poll every in-flight handle independently of the next target scan. A vehicle
+-- may move outside the beam between scans, but its native handle still needs to
+-- reach a terminal status. This also avoids leaving completed probes unread for
+-- an entire processing interval.
+function RADAR:PollObstructionProbes()
+    local now, pending = GetGameTimer(), false
+    drainOrphans(now)
+    for _, ant in ipairs(names) do
+        for target, entry in pairs(state[ant].probes) do
+            if entry.pending then
+                pending = true
+                if validVehicle(target, entry.identity) then
+                    poll(entry, target, now)
+                else
+                    abandon(entry)
+                    state[ant].probes[target] = nil
+                end
+            end
+        end
+    end
+    return pending or #orphaned > 0
+end
+
+Citizen.CreateThread(function()
+    while true do
+        local busy = RADAR:PollObstructionProbes()
+        Citizen.Wait(busy and 0 or 50)
+    end
+end)
+
+-- Sampling is performed only after beam/mode filtering. Each candidate gets two
+-- offset rays; at least one must be clear. Tests are asynchronous and
+-- capped per processing tick across both antennas.
+local function obstruction(tx, candidate, pos, now, budget)
+    local entries = state[tx.antenna].probes
+    local entry = entries[candidate.veh]
+    if not entry or not validVehicle(candidate.veh, entry.identity) then
+        abandon(entry)
+        entry = { identity = candidate.identity }; entries[candidate.veh] = entry
+    end
+    poll(entry, candidate.veh, now)
+    local maxMove2 = cfg.obstruction.maxMovement^2
+    local fresh = entry.at and now >= entry.at and now - entry.at <= cfg.obstruction.maxAge
+    local moved = entry.at and (M.distance2(entry.from, tx.position) > maxMove2
+        or M.distance2(entry.to, pos) > maxMove2)
+    -- Movement requests a refresh but must not cancel an in-flight test. The
+    -- previous result remains usable only for its bounded cache lifetime.
+    if (not fresh or moved or now - entry.at >= cfg.obstruction.refreshInterval)
+        and not entry.pending and budget.left >= 2 and outstanding[tx.antenna] + 2 <= maxOutstanding then
+        entry.pending, entry.pendingFrom, entry.pendingTo = {}, tx.position, pos
+        local min, max = GetModelDimensions(candidate.identity.model)
+        local halfWidth = math.max(0.25, math.min(1.5, (max.x - min.x) * 0.35))
+        for i = 1, 2 do
+            local side = i == 1 and -halfWidth or halfWidth
+            local endpoint = GetOffsetFromEntityInWorldCoords(candidate.veh, side, 0.0, 0.3)
+            local from = tx.position
+            local handle = StartShapeTestLosProbe(from.x, from.y, from.z, endpoint.x, endpoint.y, endpoint.z,
+                339, tx.vehicle, 4)
+            entry.pending[i] = { handle = handle, started = now, antenna = tx.antenna }
+            outstanding[tx.antenna] = outstanding[tx.antenna] + 1
+            budget.left = budget.left - 1
+        end
+    end
+    return fresh and entry.factor or nil
+end
+
+local function measure(tx, candidate, now, budget)
+    local target = candidate.veh
+    if not validVehicle(target, candidate.identity) then return nil end
+    local pos = GetEntityCoords(target)
+    -- Split at the patrol vehicle's center, independently of antenna offsets.
+    local patrolPos, forward = GetEntityCoords(tx.vehicle), GetEntityForwardVector(tx.vehicle)
+    local side = (pos.x - patrolPos.x) * forward.x + (pos.y - patrolPos.y) * forward.y
+    if (tx.antenna == 'front' and side <= 0) or (tx.antenna == 'rear' and side >= 0) then return nil end
+    local delta = { x=pos.x-tx.position.x, y=pos.y-tx.position.y, z=pos.z-tx.position.z }
+    local distance = math.sqrt(M.dot(delta, delta))
+    if distance > tx.range then return nil end
+    local half = math.rad(tx.beamWidth * 0.5)
+    if half <= 0 then return nil end
+    local angle = math.pi
+    if distance > 0.01 then
+        angle = math.acos(math.max(-1.0, math.min(1.0, M.dot(delta, tx.direction)/distance)))
+    end
+    if distance < 1.0 or angle > half then
+        -- Test center and edges, not only corners: a close vehicle can
+        -- straddle the beam with all four corners outside it. Pick an actual
+        -- point in the antenna's cone for its radial speed calculation.
+        local min, max = GetModelDimensions(candidate.identity.model)
+        local bestAngle, bestDelta, bestDistance = math.pi, nil, nil
+        for _, x in ipairs({ 0.0, min.x, max.x }) do
+            for _, y in ipairs({ 0.0, min.y, max.y }) do
+                local point = GetOffsetFromEntityInWorldCoords(target, x, y, 0.3)
+                local d = { x=point.x-tx.position.x, y=point.y-tx.position.y, z=point.z-tx.position.z }
+                local length = math.sqrt(M.dot(d,d))
+                if length > 0.01 and length <= tx.range then
+                    local a = math.acos(math.max(-1.0, math.min(1.0, M.dot(d,tx.direction)/length)))
+                    if a < bestAngle then bestAngle, bestDelta, bestDistance = a, d, length end
+                end
+            end
+        end
+        if not bestDelta or bestAngle > half then return nil end
+        delta, distance, angle = bestDelta, bestDistance, bestAngle
+    end
+    local unit = { x=delta.x/distance, y=delta.y/distance, z=delta.z/distance }
+    local patrolVelocity, targetVelocity = GetEntityVelocity(tx.vehicle), GetEntityVelocity(target)
+    local speed, dir = M.speed(patrolVelocity, targetVelocity, unit)
+    -- Wraith's direction codes are vehicle-relative: code 1 points forward.
+    -- Closing traffic points backward on the front antenna and forward on the rear.
+    if tx.antenna == 'front' then dir = dir == 1 and 2 or 1 end
+    if speed < 0.1 then return nil end
+    local traffic = state[tx.antenna].traffic
+    local previous = traffic[target]
+    local priorLane = previous and now >= previous.time and now - previous.time <= cfg.trafficHoldTime and previous.lane or nil
+    local lane, confident = M.traffic(patrolVelocity, GetEntityForwardVector(tx.vehicle), targetVelocity,
+        GetEntityForwardVector(target), priorLane)
+    if confident then traffic[target] = { lane = lane, time = now }
+    elseif not lane then traffic[target] = nil end
+    if not lane or distance > tx.range * RADAR:GetSettingValue(lane)
+        or not RADAR:CheckVehicleDataFitsMode(tx.antenna, lane) then return nil end
+    local factor = obstruction(tx, candidate, pos, now, budget)
+    if not factor then return nil end
+    local _, size = RADAR:GetDynamicRadius(target)
+    local signal = M.strength(tx, size, distance, angle, half, factor)
+    local st = state[tx.antenna]
+    local retained = st.strong == target
+    if not M.accept(signal, retained, cfg) then return nil end
+    return { veh = target, identity = candidate.identity, speed = speed, size = signal, signal = signal,
+        rayType = lane, dir = dir, time = now, vehicle = tx.vehicle, generation = generation,
+        dopplerHz = M.displayBeat(speed, tx.frequencyGHz), line = unit }
+end
+
+local function active(ant)
+    return PLY:CanViewRadar() and RADAR:CanPerformMainTask() and RADAR:IsAntennaTransmitting(ant)
+        and RADAR:GetAntennaMode(ant) > 0 and validVehicle(PLY.veh)
+end
+
+local function process(now)
+    local work = {}
+    for _, ant in ipairs(names) do
+        local tx = transmission(ant)
+        if tx and tx.transmitting and active(ant) then
+            work[#work+1] = { ant = ant, tx = tx, found = {} }
+        else
+            resetAntenna(ant)
+        end
+    end
+    -- Each antenna has its own full probe budget, candidate cursor and
+    -- pending-handle cap; traffic on one side cannot slow the other.
+    local quota = math.floor(cfg.obstruction.maxProbesPerTick / 2) * 2
+    for _, w in ipairs(work) do
+        local st, priority, budget = state[w.ant], {}, { left = quota }
+        for _, candidate in ipairs(pool) do
+            if candidate.veh == st.strong then
+                priority[candidate.veh] = true
+                local hit = measure(w.tx, candidate, now, budget)
+                if hit then w.found[#w.found+1] = hit end
+            end
+        end
+        local count = #pool
+        local cursor = st.cursor or 0
+        for n = 1, count do
+            local candidate = pool[((cursor + n - 1) % count) + 1]
+            if not priority[candidate.veh] then
+                local hit = measure(w.tx, candidate, now, budget)
+                if hit then w.found[#w.found+1] = hit end
+            end
+        end
+        if count > 0 then st.cursor = (cursor + math.max(1, math.floor(quota / 2))) % count end
+    end
+    for _, w in ipairs(work) do
+        local st = state[w.ant]
+        local live = M.fastest(w.found)
+        st.strong = live and live.veh or nil
+        -- Red is one five-second peak snapshot of the selected live reading.
+        -- A faster reading replaces it and restarts the timer; no queue exists.
+        if RADAR:IsFastDisplayEnabled() then
+            if st.peak and (now < st.peak.time or now >= st.peak.expires) then st.peak = nil end
+            if live and (not st.peak or live.speed > st.peak.speed) then
+                st.peak = { veh=live.veh, identity=live.identity, speed=live.speed, dir=live.dir,
+                    rayType=live.rayType, vehicle=live.vehicle, generation=live.generation,
+                    time=now, expires=now + 5000, captured=true }
+            end
+        else
+            st.peak = nil
+        end
+        results[w.ant] = { live, st.peak }
+    end
+end
+
+local function resetAll()
+    pool, lastDiscovery, lastVehicle, lastVehicleIdentity, lastRole = {}, nil, nil, nil, nil
+    generation = generation + 1
+    resetAntenna('front'); resetAntenna('rear')
+end
+
+function RADAR:RunThreads()
+    if PLY:CanViewRadar() and self:CanPerformMainTask() and self:IsEitherAntennaOn() and validVehicle(PLY.veh) then
+        local vehicle, now = PLY.veh, GetGameTimer()
+        local role = PLY.inDriverSeat and 'driver' or (PLY.inPassengerSeat and 'passenger' or 'other')
+        if vehicle ~= lastVehicle or role ~= lastRole or not validVehicle(vehicle, lastVehicleIdentity) then
+            resetAll()
+            lastVehicle, lastVehicleIdentity, lastRole = vehicle, identity(vehicle), role
+        end
+        if not lastDiscovery or now - lastDiscovery >= cfg.discoveryInterval or now < lastDiscovery then discover(vehicle, now) end
+        process(now)
         Citizen.Wait(cfg.processingInterval)
     else
-        pool, results, selected, lastVehicle, lastDiscovery = {}, { front = {}, rear = {} }, { front = nil, rear = nil }, 0, 0
+        if lastVehicle then resetAll() end
         Citizen.Wait(250)
     end
 end
 function RADAR:UpdateVehiclePool() end
-function RADAR:GetVehiclesForAntenna() return results end
+function RADAR:GetVehiclesForAntenna()
+    local now, out = GetGameTimer(), { front = {}, rear = {} }
+    for _, ant in ipairs(names) do
+        if active(ant) then
+            for i = 1, 2 do
+                local hit = results[ant][i]
+                if hit and hit.vehicle == PLY.veh and validVehicle(PLY.veh, lastVehicleIdentity)
+                    and hit.generation == generation and now >= hit.time
+                    and RADAR:CheckVehicleDataFitsMode(ant, hit.rayType)
+                    and ((i == 1 and now - hit.time <= cfg.maxReadingAge and validVehicle(hit.veh, hit.identity))
+                        or (i == 2 and RADAR:IsFastDisplayEnabled() and now < hit.expires)) then
+                    out[ant][i] = hit
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Invalidate instantaneous readings when controls change, including changes
+-- received through the existing passenger synchronization handlers.
+local toggleAntenna, setMode, resetOriginal = RADAR.ToggleAntenna, RADAR.SetAntennaMode, RADAR.ResetAntenna
+function RADAR:ToggleAntenna(ant)
+    toggleAntenna(self, ant)
+    resetAntenna(ant)
+end
+function RADAR:SetAntennaMode(ant, mode)
+    local previous = self:GetAntennaMode(ant)
+    setMode(self, ant, mode)
+    if self:GetAntennaMode(ant) ~= previous then resetAntenna(ant) end
+end
+function RADAR:ResetAntenna(ant)
+    resetOriginal(self, ant)
+    resetAntenna(ant)
+end

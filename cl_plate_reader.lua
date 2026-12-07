@@ -155,6 +155,14 @@ function READER:LockCam( cam, playBeep, isBolo, override )
 	end
 end
 
+-- Lock a shared police BOLO without toggling an already locked camera.
+AddEventHandler( "cf_wars2x:client:flaggedPlate", function( cam, plate )
+    if ( READER.vars.cams[cam] and READER:GetPlate( cam ) == plate and not READER:GetCamLocked( cam ) ) then
+        READER:LockCam( cam, false, true )
+        if ( READER:GetCamLocked( cam ) ) then SYNC:LockReaderCam( cam, READER:GetCameraDataPacket( cam ) ) end
+    end
+end )
+
 -- Returns if the plate reader system can perform tasks
 function READER:CanPerformMainTask()
 	return self.vars.displayed and not self.vars.hidden
@@ -274,9 +282,6 @@ function READER:Main()
 						-- Set the plate index for the current reader
 						self:SetIndex( cam, index )
 
-						-- Forward scans to XS-PoliceSystem for shared plate flag alerts.
-						TriggerEvent( "XS-PoliceSystem:client:wraithPlateScanned", plate, veh )
-
 						-- Automatically lock the plate if the scanned plate matches the BOLO
 						if ( plate == self:GetBoloPlate() ) then
 							self:LockCam( cam, false, true )
@@ -286,6 +291,9 @@ function READER:Main()
 
 						-- Send the plate information to the NUI side to update the UI
 						SendNUIMessage( { _type = "changePlate", cam = cam, plate = plate, index = index } )
+
+						-- Check shared MDT and garage BOLOs after the plate is displayed.
+						TriggerEvent( "XS-PoliceSystem:client:wraithPlateScanned", plate, veh, cam )
 
 						-- If we use Sonoran CAD, reduce the plate events to just player's vehicle, otherwise life as normal
 						if ( ( CONFIG.use_sonorancad and ( UTIL:IsPlayerInVeh( veh ) or IsVehiclePreviouslyOwnedByPlayer( veh ) ) and GetVehicleClass( veh ) ~= 18 ) or not CONFIG.use_sonorancad ) then

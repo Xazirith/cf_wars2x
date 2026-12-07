@@ -44,16 +44,8 @@ PLY =
 
 -- Returns if the current vehicle fits the validity requirements for the radar to work
 function PLY:VehicleStateValid()
-	-- Preserve the optional XS permission adapter when it is running. A standalone
-	-- installation must not depend on the resource being present.
-	local allowed = true
-	if GetResourceState( "XS-PoliceSystem-main" ) == "started" then
-		local ok, result = pcall( function()
-			return exports["XS-PoliceSystem-main"]:CanUseWraithRadar()
-		end )
-		allowed = ok and result
-	end
-	return allowed and self.veh ~= nil and self.veh > 0 and DoesEntityExist( self.veh ) and self.vehClassValid
+	-- Wraith access follows vehicle and seat eligibility; XS supplies plate flags separately.
+	return self.veh ~= nil and self.veh > 0 and DoesEntityExist( self.veh ) and self.vehClassValid
 end
 
 -- Used to check if the player is in a position where the radar should be allowed operation
@@ -110,7 +102,7 @@ Citizen.CreateThread( function()
 		PLY.veh = GetVehiclePedIsIn( PLY.ped, false )
 		PLY.inDriverSeat = GetPedInVehicleSeat( PLY.veh, -1 ) == PLY.ped
 		PLY.inPassengerSeat = GetPedInVehicleSeat( PLY.veh, 0 ) == PLY.ped
-		PLY.vehClassValid = GetVehicleClass( PLY.veh ) == 18
+		PLY.vehClassValid = PLY.veh ~= 0 and ( GetVehicleClass( PLY.veh ) == 18 or GetEntityModel( PLY.veh ) == joaat( "police2" ) )
 
 		Citizen.Wait( 500 )
 	end

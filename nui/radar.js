@@ -321,10 +321,10 @@ function setAntennaXmit( ant, state )
 function setAntennaMode( ant, mode )
 {
 	// Light up the 'same' led if the given mode is the same mode, otherwise blank it 
-	setLight( ant, "modes", "same", mode == modes.same );
+	setLight( ant, "modes", "same", mode == modes.same || mode == modes.both );
 	
 	// Light up the 'opp' led if the given mode is the opp mode, otherwise blank it 
-	setLight( ant, "modes", "opp", mode == modes.opp );
+	setLight( ant, "modes", "opp", mode == modes.opp || mode == modes.both );
 }
 
 // Sets the fast light for the given antenna
@@ -519,6 +519,77 @@ function radarPower( state, override, fastDisplay )
 /*------------------------------------------------------------------------------------
 	Audio 
 ------------------------------------------------------------------------------------*/
+// Two continuous tones reproduce the radar's relative-velocity Doppler beat.
+let dopplerContext = null;
+let dopplerChannels = null;
+let dopplerWatchdog = null;
+let dopplerResumeAt = 0;
+let dopplerIssueReported = false;
+function reportDopplerIssue(message) {
+    if (dopplerIssueReported) return;
+    dopplerIssueReported = true;
+    console.warn("[cf_wars2x] Doppler audio: " + message);
+    if (typeof GetParentResourceName === "function") {
+        fetch("https://" + GetParentResourceName() + "/dopplerAudioStatus", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: message })
+        }).catch(() => {});
+    }
+}
+function resumeDoppler(force) {
+    if (!dopplerContext || dopplerContext.state !== "suspended") return;
+    const now = Date.now();
+    if (!force && now - dopplerResumeAt < 1000) return;
+    dopplerResumeAt = now;
+    dopplerContext.resume().then(() => {
+        if (dopplerContext.state === "running") dopplerIssueReported = false;
+    }).catch(() => reportDopplerIssue("Audio context blocked; open and click the radar remote."));
+    setTimeout(() => {
+        if (dopplerContext && dopplerContext.state === "suspended")
+            reportDopplerIssue("Audio context suspended; open and click the radar remote.");
+    }, 1500);
+}
+window.addEventListener("pointerdown", () => resumeDoppler(true));
+window.addEventListener("keydown", () => resumeDoppler(true));
+function updateDoppler(front, rear, volume) {
+    const level = Math.max(0, Math.min(1, Number(volume) || 0));
+    const values = [Number(front) || 0, Number(rear) || 0];
+    if (!dopplerContext && level > 0 && values.some(hz => hz >= 20)) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+            reportDopplerIssue("Web Audio is unavailable in the radar interface.");
+            return;
+        }
+        dopplerContext = new AudioContextClass();
+        dopplerChannels = [0, 1].map(() => {
+            const oscillator = dopplerContext.createOscillator();
+            const gain = dopplerContext.createGain();
+            oscillator.type = "sine";
+            gain.gain.value = 0;
+            oscillator.connect(gain);
+            gain.connect(dopplerContext.destination);
+            oscillator.start();
+            return { oscillator, gain };
+        });
+    }
+    if (!dopplerContext) return;
+    if (dopplerContext.state === "suspended" && level > 0 && values.some(hz => hz >= 20)) {
+        resumeDoppler(false);
+    }
+    const now = dopplerContext.currentTime;
+    dopplerChannels.forEach((channel, i) => {
+        const hz = values[i];
+        const active = Number.isFinite(hz) && hz >= 20 && level > 0;
+        if (active) channel.oscillator.frequency.setTargetAtTime(Math.min(hz, 18000), now, 0.03);
+        channel.gain.gain.setTargetAtTime(active ? level * 0.3 : 0, now, 0.03);
+    });
+    clearTimeout(dopplerWatchdog);
+    dopplerWatchdog = setTimeout(() => {
+        if (!dopplerContext) return;
+        dopplerChannels.forEach(channel => channel.gain.gain.setTargetAtTime(0, dopplerContext.currentTime, 0.03));
+    }, 500);
+}
+
 // Plays the given audio file name from the audioNames list at the given volume 
 function playAudio( name, vol )
 {
@@ -1153,6 +1224,9 @@ window.addEventListener( "message", function( event ) {
 			break; 
 			
 		// Audio events
+        case "doppler":
+            updateDoppler( item.front, item.rear, item.volume );
+            break;
 		case "audio":
 			playAudio( item.name, item.vol ); 
 			break; 

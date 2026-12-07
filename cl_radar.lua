@@ -51,6 +51,8 @@ local function RegisterKeyBinds()
 		RegisterCommand( "radar_remote", function()
 			if ( not RADAR:GetKeyLockState() ) then
 				RADAR:OpenRemote()
+			else
+				UTIL:Notify( "Radar key lock is on. Press L to unlock it." )
 			end
 		end )
 		RegisterKeyMapping( "radar_remote", "Open Remote Control", "keyboard", CONFIG.keyDefaults.remote_control )
@@ -171,6 +173,8 @@ RADAR.vars =
 		-- The volume of the verbal lock confirmation
 		["voice"] = CONFIG.menuDefaults["voice"],
 
+		["doppler"] = CONFIG.menuDefaults["doppler"],
+
 		-- The volume of the plate reader audio
 		["plateAudio"] = CONFIG.menuDefaults["plateAudio"],
 
@@ -194,6 +198,7 @@ RADAR.vars =
 		{ displayText = { "¦OP", "SEn" }, optionsText = { "¦1¦", "¦2¦", "¦3¦", "¦4¦", "¦5¦" }, options = { 0.2, 0.4, 0.6, 0.8, 1.0 }, optionIndex = -1, settingText = "opp" },
 		{ displayText = { "bEE", "P¦¦" }, optionsText = { "Off", "¦1¦", "¦2¦", "¦3¦", "¦4¦", "¦5¦" }, options = { 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 }, optionIndex = -1, settingText = "beep" },
 		{ displayText = { "VOI", "CE¦" }, optionsText = { "Off", "¦1¦", "¦2¦", "¦3¦", "¦4¦", "¦5¦" }, options = { 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 }, optionIndex = -1, settingText = "voice" },
+		{ displayText = { "dOP", "AUd" }, optionsText = { "Off", "¦1¦", "¦2¦", "¦3¦", "¦4¦", "¦5¦" }, options = { 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 }, optionIndex = -1, settingText = "doppler" },
 		{ displayText = { "PLt", "AUd" }, optionsText = { "Off", "¦1¦", "¦2¦", "¦3¦", "¦4¦", "¦5¦" }, options = { 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 }, optionIndex = -1, settingText = "plateAudio" },
 		{ displayText = { "Uni", "tS¦" }, optionsText = { "USA", "INT" }, options = { "mph", "kmh" }, optionIndex = -1, settingText = "speedType" }
 	},
@@ -404,7 +409,22 @@ function RADAR:SetDisplayHidden( state ) self.vars.hidden = state end
 -- Opens the remote only if the pause menu is not open and the player's vehicle state is valid, as the
 -- passenger can also open the remote, we check the config variable as well.
 function RADAR:OpenRemote()
-	if ( not IsPauseMenuActive() and PLY:CanViewRadar() ) then
+	if ( IsPauseMenuActive() ) then return end
+	if ( not PLY:CanViewRadar() ) then
+		local ped = PlayerPedId()
+		local vehicle = GetVehiclePedIsIn( ped, false )
+		if ( vehicle == 0 ) then
+			UTIL:Notify( "Radar remote unavailable: enter a police vehicle." )
+		elseif ( GetPedInVehicleSeat( vehicle, -1 ) ~= ped and not ( GetPedInVehicleSeat( vehicle, 0 ) == ped and self:IsPassengerViewAllowed() ) ) then
+			UTIL:Notify( "Radar remote unavailable: sit in an enabled front seat." )
+		elseif ( GetVehicleClass( vehicle ) ~= 18 and GetEntityModel( vehicle ) ~= joaat( "police2" ) ) then
+			UTIL:Notify( "Radar remote unavailable: vehicle class is " .. GetVehicleClass( vehicle ) .. ", expected 18." )
+		else
+			UTIL:Notify( "Radar remote unavailable: vehicle status is still updating. Try again." )
+		end
+		return
+	end
+	if ( PLY:CanViewRadar() ) then
 		-- Get the remote open state from the other player
 		local openByOtherPly = SYNC:IsRemoteAlreadyOpen( PLY:GetOtherPed() )
 
@@ -678,7 +698,10 @@ function RADAR:LoadOMData()
 	-- If the data exists, decode it and replace the operator menu table
 	if ( rawData ~= nil ) then
 		local omData = json.decode( rawData )
-		self.vars.settings = omData
+        -- Keep newly introduced defaults for players with older saved menus.
+        if type(omData) == "table" then
+            for key, value in pairs(omData) do self.vars.settings[key] = value end
+        end
 
 		UTIL:Log( "Saved operator menu data loaded!" )
 	else
@@ -1141,6 +1164,16 @@ function RADAR:LockAntennaSpeed( ant, override, lockRegardless )
 		-- Check if the antenna doesn't have a locked speed, if it doesn't then we lock in the speed, otherwise we
 		-- reset the lock
 		if ( not self:IsAntennaSpeedLocked( ant ) ) then
+			-- Lock the values most recently sent to this antenna's display, rather
+			-- than sampling a different target between UI updates. Never lock old data.
+			if ( override == nil ) then
+				local last = self.vars.lastDisplayAt and self.vars.lastDisplayAt[ant]
+				local now = GetGameTimer()
+				if ( not last or now < last or now - last > 150 ) then
+					self:SetAntennaData( ant, nil, nil )
+					self:SetAntennaFastData( ant, nil, nil )
+				end
+			end
 			-- Here we check if the override parameter is valid, if so then we set the radar's speed data to the
 			-- speed data provided in the override table.
 			if ( override ~= nil ) then
@@ -1441,7 +1474,7 @@ function RADAR:GetVehiclesForAntenna()
 
 			-- Here we get the vehicle for the fastest section, but only if the user has the fast mode enabled
 			-- in the operator menu
-			if ( self:IsFastDisplayEnabled() ) then
+			if ( self:IsFastDisplayEnabled() and results[ant][1] ) then
 				-- Get the 'fastest' vehicle for the antenna
 				table.sort( vehs[ant], self:GetFastestSortFunc() )
 
@@ -1705,8 +1738,8 @@ function RADAR:Main()
 				data.antennas[ant] = {}
 
 				-- When the system works out what vehicles to be used, both the "front" and "rear" keys have two items located
-				-- at index 1 and 2. Index 1 stores the vehicle data for the antenna's 'strongest' vehicle, and index 2 stores
-				-- the vehicle data for the 'fastest' vehicle. Here we iterate through both the indexes and just run checks to
+				-- at index 1 and 2. Index 1 is the fastest live reading, and index 2 is
+				-- the five-second peak capture. Here we iterate through both the indexes and just run checks to
 				-- see if it is a particular type (e.g. if i % 2 == 0 then it's the 'fastest' vehicle)
 				for i = 1, 2 do
 					-- Create the table to store the speed and direction for this vehicle data
@@ -1722,9 +1755,7 @@ function RADAR:Main()
 					else
 						-- The vehicle data exists for this slot
 						if ( av[ant][i] ~= nil ) then
-							-- Here we get the entity speed of the vehicle, the speed for this vehicle would've been obtained
-							-- and stored in the trace stage, but the speed would've only been obtained and stored once, which
-							-- means that it woulsn't be the current speed
+							-- Use the backend's latest compensated radial measurement.
 							local vehSpeed = av[ant][i].speed
 							local convertedSpeed = self:GetVehSpeedConverted( vehSpeed )
 							data.antennas[ant][i].speed = UTIL:FormatSpeed( convertedSpeed )
@@ -1739,18 +1770,7 @@ function RADAR:Main()
 								self:SetAntennaData( ant, data.antennas[ant][i].speed, data.antennas[ant][i].dir )
 							end
 
-							-- Lock the speed automatically if the fast limit system is allowed
-							if ( self:IsFastLimitAllowed() ) then
-								-- Make sure the speed is larger than the limit, and that there isn't already a locked speed
-								if ( self:IsFastLockEnabled() and convertedSpeed > self:GetFastLimit() and not self:IsAntennaSpeedLocked( ant ) ) then
-									if ( ( self:OnlyLockFastPlayers() and UTIL:IsPlayerInVeh( av[ant][i].veh ) ) or not self:OnlyLockFastPlayers() ) then
-										if ( PLY:IsDriver() ) then
-											self:LockAntennaSpeed( ant, nil, false )
-											SYNC:LockAntennaSpeed( ant, RADAR:GetAntennaDataPacket( ant ) )
-										end
-									end
-								end
-							end
+
 						else
 							-- If the active vehicle is not valid, we reset the internal data
 							if ( i % 2 == 0 ) then
@@ -1761,16 +1781,39 @@ function RADAR:Main()
 						end
 					end
 				end
+                -- Automatic locking evaluates only live targets and locks the
+                -- exact speed that passed the limit/player checks. The fast
+                -- display may contain a historical five-second capture.
+                if self:IsFastLimitAllowed() and self:IsFastLockEnabled()
+                    and not self:IsAntennaSpeedLocked(ant) and PLY:IsDriver() then
+                    for _, live in ipairs({ av[ant][1] or false }) do
+                        if live and self:GetVehSpeedConverted(live.speed) > self:GetFastLimit()
+                            and (not self:OnlyLockFastPlayers() or UTIL:IsPlayerInVeh(live.veh)) then
+                            local speed = UTIL:FormatSpeed(self:GetVehSpeedConverted(live.speed))
+                            local packet = { speed, live.dir, nil, nil }
+                            self:LockAntennaSpeed(ant, packet, false)
+                            SYNC:LockAntennaSpeed(ant, self:GetAntennaDataPacket(ant))
+                            break
+                        end
+                    end
+                end
 			end
 		end
 
 		-- Send the update to the NUI side
 		SendNUIMessage( { _type = "update", speed = data.patrolSpeed, antennas = data.antennas } )
+		self.vars.lastDisplayAt = self.vars.lastDisplayAt or {}
+		for ant in UTIL:Values( { "front", "rear" } ) do
+			self.vars.lastDisplayAt[ant] = data.antennas[ant] and GetGameTimer() or nil
+		end
 	end
 end
 
 -- Main thread
 Citizen.CreateThread( function()
+	-- Register controls before optional radar initialization can fail.
+	RegisterKeyBinds()
+
 	-- Remove the NUI focus just in case
 	SetNuiFocus( false, false )
 
@@ -1784,9 +1827,6 @@ Citizen.CreateThread( function()
 	if ( RADAR:IsFastLimitAllowed() ) then
 		RADAR:CreateFastLimitConfig()
 	end
-
-	-- Register the key binds
-	RegisterKeyBinds()
 
 	-- Wait a short period of time
 	Citizen.Wait( 1000 )
@@ -1804,7 +1844,8 @@ Citizen.CreateThread( function()
 	while ( true ) do
 		RADAR:Main()
 
-		Citizen.Wait( 100 )
+		-- Keep the display cadence aligned with the directional engine.
+		Citizen.Wait( (CONFIG.radarEngine or {}).processingInterval or 50 )
 	end
 end )
 

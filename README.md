@@ -1,5 +1,5 @@
 # CF Wraith ARS 2X
-The **Wraith ARS 2X** (Wraith Advanced Radar System) is a realistic police radar that takes heavy inspiration from the real Stalker DSR 2X radar system. It includes a plethora of features from the DSR 2X such as the new operator menu, to improve the realism and experience whilst using the newest instalment from the collection of Wraith radar systems. Previously with WraithRS, vehicle speeds were only displayed in the target window, with no priority to certain vehicles (such as large and slower vehicles, or smaller and faster vehicles). The Wraith ARS 2X tracks both large and faster, smaller targets and displays the speeds of both in the target windows, meaning the radar can track 4 different speeds with both antennas turned on and transmitting. Alongside the new radar system is also a plate reader that scans in front and behind the patrol vehicle, a BOLO plate can also be set, but developers can also hook into the scanner to link it into other resources. 
+The **Wraith ARS 2X** (Wraith Advanced Radar System) is a realistic police radar that takes heavy inspiration from the real Stalker DSR 2X radar system. It includes a plethora of features from the DSR 2X such as the new operator menu, to improve the realism and experience whilst using the newest instalment from the collection of Wraith radar systems. Previously with WraithRS, vehicle speeds were only displayed in the target window, with no priority to certain vehicles (such as large and slower vehicles, or smaller and faster vehicles). Each antenna displays its fastest live target and retains a five-second peak capture that can be locked. Alongside the new radar system is also a plate reader that scans in front and behind the patrol vehicle, a BOLO plate can also be set, but developers can also hook into the scanner to link it into other resources.
 
 ## Installation
 Installing the Wraith ARS 2X into your FiveM can be done by following the listed steps below. 
@@ -134,26 +134,119 @@ If there is an improvement that you think should be made, open a pull request wi
 
 ## Reporting issues/bugs
 Open an issue if you encounter any problems with the resource, if applicable, try to include detailed information on the issue and how to reproduce it. This will make it much easier to find and fix. 
-## Directional radar backend (development)
+## Directional radar acquisition
 
-The radar uses independent front and rear directional fields. `CONFIG.radarEngine`
-contains the per-antenna offsets, profile selection, processing intervals, and K/Ka
-profiles. The operator menu's same/opp sensitivity settings scale each profile's
-range. Same/opp classification is based on target heading relative to the patrol
-vehicle; this differs from the original fixed-lane traces. The displayed speed is
-an estimate from radial velocity and patrol compensation, so off-axis targets can
-read lower than their ground speed.
+`CONFIG.radarEngine` configures independent front and rear antenna positions and
+profiles. K (24.150 GHz) and Ka (33.8, 34.7, and 35.5 GHz) have independently
+editable beam widths, power, receiver sensitivity, range, and off-axis attenuation.
+The different defaults are **gameplay approximations**, not calibrated equipment
+specifications or claims of physical RF accuracy. There is no inherent K/Ka
+superiority rule. The operator menu's same/opp sensitivity settings scale profile
+range. Each antenna only reads vehicles on its own side of the patrol vehicle.
+The orange display shows the current fastest eligible return; the red display holds the
+fastest line-of-sight reading for five seconds, refreshed when a faster reading
+is captured. Lock preserves the displayed captured speed until unlocked. Actual
+range is limited by client vehicle streaming and collision availability. Existing
+KVPs, UI, remote controls, locking, sync packets, plate reader,
+Sonoran CAD and XS-PoliceSystem adapters are retained.
+
+The engine samples the relative velocity along the antenna-to-target direction,
+then adds the patrol vehicle's velocity along that same direction. The magnitude
+is displayed as target speed; the relative radial sign determines closing or
+receding. The antenna world position rotates with the cruiser, and its heading
+controls the cone. Cosine error depends on the angle between target travel and the
+actual antenna-to-target line, so an angled cruiser and road geometry affect the
+reading without a separate cruiser-heading multiplier. A vehicle traveling off-axis
+can read lower than its ground speed. Same/opp filtering compares horizontal velocities; at low
+speed it uses vehicle forward orientation. A short configurable deadband retains
+the last unambiguous classification through small changes of direction, then
+rejects ambiguous crossing traffic. This is not a road-lane or road-graph model,
+so tight bends, stopped or reversing vehicles and intersections need in-game
+assessment. Direction modes now describe traffic movement rather than the old
+fixed detection lines.
+
+Two asynchronous, laterally separated shape tests check each eligible target.
+One completed clear sample establishes partial visibility; both blocked samples
+reject the target. Pending tests finish even when a vehicle moves, and refreshes
+are started in pairs. A previous result is usable for at most 250 ms while a
+refresh is pending; movement requests a refresh without canceling one already in
+flight. Results taking longer than the cache lifetime are discarded. This bounded
+cache can briefly retain a clear result after a vehicle moves behind an obstacle;
+fully blocked completed tests clear it immediately. Current targets receive probe
+priority. FiveM shape tests have limited range for some entity types, so distant
+entity obstructions may not be detected even when the target is streamed in.
+
+Signal strength includes size, distance, beam angle, profile characteristics
+and obstruction; acquisition and release use separate thresholds. Each antenna
+selects the fastest eligible live reading for orange and automatic locking. The red display is a historical five-second peak capture, not
+a current-vehicle measurement; manual lock can preserve it. Automatic lock checks
+the actual live target and locks that target’s speed. Live readings clear when
+controls change, targets disappear, identity checks fail or the reading expires;
+locked speeds remain in Wraith’s lock state.
+Identity checks use entity existence, type, model and network ID when available;
+recycling an unnetworked handle for the same model cannot be identified perfectly.
+
+The operator menu's `dOP AUd` setting controls the live Doppler tone volume
+(Off or levels 1–5). Front and rear live targets produce independent tones
+based on the displayed measured speed and the configured frequency; historical fast
+captures and locks do not continue to produce audio. Frequencies below 20 Hz are
+muted and frequencies above 18 kHz are capped for audio playback. Existing saved
+operator settings retain their values and receive the new default volume. If the
+browser suspends audio, interact with the radar remote; audio startup errors are
+reported in F8.
+
+The fixed cone also checks target vehicle bounds when its center falls outside
+the beam or overlaps the antenna origin. Edge and center samples allow a partially
+intersecting vehicle to be detected, including very close following traffic; the
+selected beam point is used for the radial speed calculation. A clear
+line-of-sight sample remains required.
+
+Admins can toggle `/radardebug` to compare each antenna's selected live target. The overlay shows plate, actual velocity magnitude, live radar
+speed and the acute angle between target velocity and antenna-to-target line.
+Speeds use the radar's selected mph/km/h setting and are sampled at slightly
+different instants; fast captures and locked historical speeds are not live
+targets. The command requires one of the server ACE permissions
+`command.radardebug`, `cf_admin.manage`, `group.admin`, or `admin`.
+
+Discovery enumerates streamed vehicles once per `discoveryInterval` while the
+radar is active and filters by range. Return processing runs at
+`processingInterval`; obstruction probes start only after field and mode filtering,
+are cached, and each antenna has its own rotating candidate queue and full
+`maxProbesPerTick` allowance. With both transmitting, up to twice that number of
+probe starts can occur per cycle. Each antenna also has its own cap on
+outstanding handles, including abandoned tests awaiting completion.
+Under dense traffic this bounds shape-test starts but can delay acquisition or
+refresh enough for readings to disappear; tune the budget, intervals and cache
+age together after profiling on the actual server and client hardware. This is a
+work budget, not a measured performance guarantee.
 
 Client resources can call `exports.cf_wars2x:GetRadarTransmissions()` to obtain a
 local snapshot of the current vehicle's antennas. Entries include `vehicle`,
 `antenna`, world `position` and `direction`, `band`, `frequencyGHz`, `power`,
-`beamWidth`, `offAxis`, `range`, `profile`, and `transmitting`. This is local
+`beamWidth`, `offAxis`, `range`, `sensitivity`, `profile`, and `transmitting`. This is local
 client state, not a server-wide registry or network replication mechanism. The
 snapshot does not require a target. `exports.cf_wars2x:SetRadarAntennaProfile(ant,
 profile)` selects a configured profile locally and returns whether it was accepted;
-this selection is not persisted or synchronized to passengers.
+this selection is not persisted or synchronized to passengers. Passenger clients
+continue to compute their own live returns, while existing lock packets carry the
+locking operator's reading to the other occupant.
 
-This backend requires live FiveM validation before production use. In particular,
-its current obstruction test rejects all blocked returns alike and has not yet
-been profiled or validated under dense traffic. It does not yet provide the
-obstruction differentiation required for Phase 1.
+### Validation and remaining live checks
+
+Run `python3 tests/run.py` from the repository root with the Lua 5.4 shared library
+installed. The offline suite uses mocked game natives and covers radial measurements,
+traffic classification, signal thresholds, fastest-target selection, obstruction
+categories and partial occlusion, acquisition and loss, separate antennas, bounded
+probe scheduling in simulated dense traffic, Wraith lock behavior, and passenger
+lock handlers. It does not simulate GTA collision behavior or establish real CPU
+costs. The suite passed in the development environment.
+
+No live FiveM validation has been performed. Before production, test stationary and
+moving same/opposite traffic on straight and curved roads; closing and receding
+readings and cosine error; adjacent lanes, two antennas, target entry/loss and
+reacquisition; each profile and operator sensitivity; each obstruction category
+including partially hidden targets and streamed vehicles; dense ambient traffic with
+resmon; power, mode, lock, automatic lock, passenger join/control and reconnect;
+and existing UI, ALPR, Sonoran and XS integrations. Tune collision materials,
+beam profiles and processing budgets from observed behavior. Verify resource
+restart, entity streaming/deletion and vehicle changes on the target FiveM build.
