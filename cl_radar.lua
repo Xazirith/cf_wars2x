@@ -109,9 +109,9 @@ local function RegisterKeyBinds()
 
 			UTIL:Notify( "Radar data deleted, please immediately restart your game without opening the radar's remote." )
 		end, false )
-		TriggerEvent( "chat:addSuggestion", "/reset_radar_data", "Resets the KVP data stored for the wk_wars2x resource." )
+		TriggerEvent( "chat:addSuggestion", "/reset_radar_data", "Resets the KVP data stored for the cf_wars2x resource." )
 	else
-		UTIL:Log( "ERROR: Resource name is not wk_wars2x. Key binds will not be registered for compatibility reasons. Contact the server owner and ask them to change the resource name back to wk_wars2x" )
+		UTIL:Log( "ERROR: Resource name is not cf_wars2x. Key binds will not be registered for compatibility reasons. Contact the server owner and ask them to change the resource name back to cf_wars2x" )
 	end
 end
 
@@ -1725,14 +1725,12 @@ function RADAR:Main()
 							-- Here we get the entity speed of the vehicle, the speed for this vehicle would've been obtained
 							-- and stored in the trace stage, but the speed would've only been obtained and stored once, which
 							-- means that it woulsn't be the current speed
-							local vehSpeed = GetEntitySpeed( av[ant][i].veh )
+							local vehSpeed = av[ant][i].speed
 							local convertedSpeed = self:GetVehSpeedConverted( vehSpeed )
 							data.antennas[ant][i].speed = UTIL:FormatSpeed( convertedSpeed )
 
 							-- Work out if the vehicle is closing or away
-							local ownH = UTIL:Round( GetEntityHeading( PLY.veh ), 0 )
-							local tarH = UTIL:Round( GetEntityHeading( av[ant][i].veh ), 0 )
-							data.antennas[ant][i].dir = UTIL:GetEntityRelativeDirection( ownH, tarH )
+							data.antennas[ant][i].dir = av[ant][i].dir
 
 							-- Set the internal antenna data as this actual dataset is valid
 							if ( i % 2 == 0 ) then

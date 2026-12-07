@@ -153,7 +153,7 @@ end
 
 -- Returns if the current resource name is valid
 function UTIL:IsResourceNameValid()
-	return GetCurrentResourceName() == "wk_wars2x"
+	return GetCurrentResourceName() == "cf_wars2x"
 end
 
 --[[The MIT License (MIT)

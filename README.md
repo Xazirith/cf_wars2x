@@ -1,11 +1,11 @@
-# Wraith ARS 2X
+# CF Wraith ARS 2X
 The **Wraith ARS 2X** (Wraith Advanced Radar System) is a realistic police radar that takes heavy inspiration from the real Stalker DSR 2X radar system. It includes a plethora of features from the DSR 2X such as the new operator menu, to improve the realism and experience whilst using the newest instalment from the collection of Wraith radar systems. Previously with WraithRS, vehicle speeds were only displayed in the target window, with no priority to certain vehicles (such as large and slower vehicles, or smaller and faster vehicles). The Wraith ARS 2X tracks both large and faster, smaller targets and displays the speeds of both in the target windows, meaning the radar can track 4 different speeds with both antennas turned on and transmitting. Alongside the new radar system is also a plate reader that scans in front and behind the patrol vehicle, a BOLO plate can also be set, but developers can also hook into the scanner to link it into other resources. 
 
 ## Installation
 Installing the Wraith ARS 2X into your FiveM can be done by following the listed steps below. 
 1. Download the latest version of the resource from [here](https://github.com/WolfKnight98/wk_wars2x/releases)
-2. Open the zip file and place the `wk_wars2x` folder into your server's resource folder
-3. Open up your server configuration file and add `ensure wk_wars2x` to your resource start list 
+2. Open the zip file and place the `cf_wars2x` folder into your server's resource folder
+3. Open up your server configuration file and add `ensure cf_wars2x` to your resource start list 
 
 It's now installed! When you boot your server you should see a Wraith ARS 2X message as well as the version check message. 
 
@@ -134,3 +134,26 @@ If there is an improvement that you think should be made, open a pull request wi
 
 ## Reporting issues/bugs
 Open an issue if you encounter any problems with the resource, if applicable, try to include detailed information on the issue and how to reproduce it. This will make it much easier to find and fix. 
+## Directional radar backend (development)
+
+The radar uses independent front and rear directional fields. `CONFIG.radarEngine`
+contains the per-antenna offsets, profile selection, processing intervals, and K/Ka
+profiles. The operator menu's same/opp sensitivity settings scale each profile's
+range. Same/opp classification is based on target heading relative to the patrol
+vehicle; this differs from the original fixed-lane traces. The displayed speed is
+an estimate from radial velocity and patrol compensation, so off-axis targets can
+read lower than their ground speed.
+
+Client resources can call `exports.cf_wars2x:GetRadarTransmissions()` to obtain a
+local snapshot of the current vehicle's antennas. Entries include `vehicle`,
+`antenna`, world `position` and `direction`, `band`, `frequencyGHz`, `power`,
+`beamWidth`, `offAxis`, `range`, `profile`, and `transmitting`. This is local
+client state, not a server-wide registry or network replication mechanism. The
+snapshot does not require a target. `exports.cf_wars2x:SetRadarAntennaProfile(ant,
+profile)` selects a configured profile locally and returns whether it was accepted;
+this selection is not persisted or synchronized to passengers.
+
+This backend requires live FiveM validation before production use. In particular,
+its current obstruction test rejects all blocked returns alike and has not yet
+been profiled or validated under dense traffic. It does not yet provide the
+obstruction differentiation required for Phase 1.

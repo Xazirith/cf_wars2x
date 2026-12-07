@@ -274,6 +274,9 @@ function READER:Main()
 						-- Set the plate index for the current reader
 						self:SetIndex( cam, index )
 
+						-- Forward scans to XS-PoliceSystem for shared plate flag alerts.
+						TriggerEvent( "XS-PoliceSystem:client:wraithPlateScanned", plate, veh )
+
 						-- Automatically lock the plate if the scanned plate matches the BOLO
 						if ( plate == self:GetBoloPlate() ) then
 							self:LockCam( cam, false, true )

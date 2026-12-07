@@ -44,7 +44,16 @@ PLY =
 
 -- Returns if the current vehicle fits the validity requirements for the radar to work
 function PLY:VehicleStateValid()
-	return DoesEntityExist( self.veh ) and self.veh > 0 and self.vehClassValid
+	-- Preserve the optional XS permission adapter when it is running. A standalone
+	-- installation must not depend on the resource being present.
+	local allowed = true
+	if GetResourceState( "XS-PoliceSystem-main" ) == "started" then
+		local ok, result = pcall( function()
+			return exports["XS-PoliceSystem-main"]:CanUseWraithRadar()
+		end )
+		allowed = ok and result
+	end
+	return allowed and self.veh ~= nil and self.veh > 0 and DoesEntityExist( self.veh ) and self.vehClassValid
 end
 
 -- Used to check if the player is in a position where the radar should be allowed operation

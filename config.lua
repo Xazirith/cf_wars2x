@@ -140,3 +140,19 @@ CONFIG.uiDefaults =
 	-- Options: 0 - 100
 	safezone = 20
 }
+-- Directional radar profiles. Beam width is the full cone angle in degrees;
+-- power, sensitivity and attenuation are normalized gameplay values.
+CONFIG.radarEngine = {
+    discoveryInterval = 1000, processingInterval = 250,
+    acquireThreshold = 0.025, releaseThreshold = 0.018, switchRatio = 1.2,
+    profiles = {
+        k = { band = 'K', frequencyGHz = 24.150, beamWidth = 24.0, power = 1.0, sensitivity = 1.0, range = 350.0, offAxis = 2.0 },
+        ka338 = { band = 'Ka', frequencyGHz = 33.8, beamWidth = 24.0, power = 1.0, sensitivity = 1.0, range = 350.0, offAxis = 2.0 },
+        ka347 = { band = 'Ka', frequencyGHz = 34.7, beamWidth = 24.0, power = 1.0, sensitivity = 1.0, range = 350.0, offAxis = 2.0 },
+        ka355 = { band = 'Ka', frequencyGHz = 35.5, beamWidth = 24.0, power = 1.0, sensitivity = 1.0, range = 350.0, offAxis = 2.0 }
+    },
+    antennas = {
+        front = { profile = 'ka347', offset = { x = 0.0, y = 2.0, z = 0.5 } },
+        rear = { profile = 'ka347', offset = { x = 0.0, y = -2.0, z = 0.5 } }
+    }
+}
