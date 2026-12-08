@@ -154,10 +154,10 @@ CONFIG.radarEngine = {
         -- A clear line of sight is required; blocked samples return no signal.
     },
     profiles = {
-        k = { band = 'K', frequencyGHz = 24.150, beamWidth = 40.0, power = 1.0, sensitivity = 1.05, range = 1500.0, offAxis = 0.9 },
-        ka338 = { band = 'Ka', frequencyGHz = 33.8, beamWidth = 40.0, power = 1.05, sensitivity = 0.95, range = 1450.0, offAxis = 1.0 },
-        ka347 = { band = 'Ka', frequencyGHz = 34.7, beamWidth = 40.0, power = 1.0, sensitivity = 1.0, range = 1500.0, offAxis = 1.0 },
-        ka355 = { band = 'Ka', frequencyGHz = 35.5, beamWidth = 40.0, power = 0.95, sensitivity = 1.05, range = 1400.0, offAxis = 1.1 }
+        k = { band = 'K', frequencyGHz = 24.150, beamWidth = 56.0, power = 1.0, sensitivity = 1.05, range = 1500.0, offAxis = 0.9 },
+        ka338 = { band = 'Ka', frequencyGHz = 33.8, beamWidth = 56.0, power = 1.05, sensitivity = 0.95, range = 1450.0, offAxis = 1.0 },
+        ka347 = { band = 'Ka', frequencyGHz = 34.7, beamWidth = 56.0, power = 1.0, sensitivity = 1.0, range = 1500.0, offAxis = 1.0 },
+        ka355 = { band = 'Ka', frequencyGHz = 35.5, beamWidth = 56.0, power = 0.95, sensitivity = 1.05, range = 1400.0, offAxis = 1.1 }
     },
     antennas = {
         front = { profile = 'ka347', offset = { x = 0.0, y = 2.0, z = 0.5 } },

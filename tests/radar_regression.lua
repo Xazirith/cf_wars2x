@@ -52,7 +52,7 @@ local profile = CONFIG.radarEngine.profiles.ka347
 check(M.strength(profile,18,50,0,0.2,1) > M.strength(profile,9,50,0,0.2,1), 'larger return')
 check(M.strength(profile,9,50,0,0.2,1) > M.strength(profile,9,50,0.19,0.2,1), 'beam attenuation')
 local c = CONFIG.radarEngine
-check(profile.beamWidth == 40 and profile.range >= 1500, 'wide long-range default profile')
+check(profile.beamWidth == 56 and profile.range >= 1500, 'wide long-range default profile')
 check(M.strength(profile,9,900,math.rad(15),math.rad(profile.beamWidth/2),1) >= c.acquireThreshold, 'distant wide-angle target has sufficient signal')
 check(M.strength(profile,9,350,math.rad(20),math.rad(profile.beamWidth/2),1) >= c.acquireThreshold, 'distant target inside widened beam is detectable')
 check(not M.accept(c.acquireThreshold - 0.0001, false, c), 'below acquisition threshold')
@@ -312,23 +312,23 @@ RADAR:ToggleAntenna('front')
 check(exportsTable.SetRadarAntennaProfile('front','k'), 'profile change accepted')
 check(not exportsTable.SetRadarAntennaProfile('bad','k'), 'invalid antenna rejected')
 -- Exercise cone boundaries and actual antenna-to-vehicle speed projection on
--- both sides, with equal 15-degree geometry and unobstructed probes.
+-- both sides, with equal 25-degree geometry and unobstructed probes.
 RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
 RADAR:ToggleAntenna('rear'); RADAR:ToggleAntenna('rear')
 for id in pairs(entities) do if id ~= 1 then entities[id] = nil end end
-entities[2] = {pos=v(58*math.tan(math.rad(15)),60),vel=v(0,-20),forward=v(0,-1),model=2}
-entities[5] = {pos=v(58*math.tan(math.rad(15)),-60),vel=v(0,20),forward=v(0,1),model=5}
+entities[2] = {pos=v(58*math.tan(math.rad(25)),60),vel=v(0,-20),forward=v(0,-1),model=2}
+entities[5] = {pos=v(58*math.tan(math.rad(25)),-60),vel=v(0,20),forward=v(0,1),model=5}
 time=time+2000; tick(); tick()
 local frontAngle, rearAngle = RADAR:GetVehiclesForAntenna().front[1], RADAR:GetVehiclesForAntenna().rear[1]
 check(frontAngle and rearAngle, 'both antennas acquire within tightened cones')
-check(math.abs(frontAngle.speed - 20*math.cos(math.rad(15))) < 0.01 and math.abs(rearAngle.speed - 20*math.cos(math.rad(15))) < 0.01,
-    'both antennas report cosine-reduced 15-degree target speed')
-entities[2].pos, entities[5].pos = v(58*math.tan(math.rad(25)),60), v(58*math.tan(math.rad(25)),-60)
+check(math.abs(frontAngle.speed - 20*math.cos(math.rad(25))) < 0.01 and math.abs(rearAngle.speed - 20*math.cos(math.rad(25))) < 0.01,
+    'both antennas report cosine-reduced 25-degree target speed')
+entities[2].pos, entities[5].pos = v(58*math.tan(math.rad(34)),60), v(58*math.tan(math.rad(34)),-60)
 tick()
 check(not RADAR:GetVehiclesForAntenna().front[1] and not RADAR:GetVehiclesForAntenna().rear[1],
     'both antennas reject vehicles outside tightened cones')
-entities[2].pos = v(58*math.tan(math.rad(21)),60)
-entities[5].pos = v(58*math.tan(math.rad(21)),-60)
+entities[2].pos = v(58*math.tan(math.rad(29)),60)
+entities[5].pos = v(58*math.tan(math.rad(29)),-60)
 time=time+200; tick(); tick()
 check(RADAR:GetVehiclesForAntenna().front[1] and RADAR:GetVehiclesForAntenna().rear[1],
     'front and rear acquire vehicle bodies overlapping the beam edge')

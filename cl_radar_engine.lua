@@ -226,7 +226,7 @@ local function measure(tx, candidate, now, budget)
     if distance > 0.01 then
         angle = math.acos(math.max(-1.0, math.min(1.0, M.dot(delta, tx.direction)/distance)))
     end
-    if distance < 1.0 or angle > half then
+    if distance < 5.0 or angle > half then
         -- Test center and edges, not only corners: a close vehicle can
         -- straddle the beam with all four corners outside it. Pick an actual
         -- point in the antenna's cone for its radial speed calculation.
