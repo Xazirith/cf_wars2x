@@ -530,6 +530,23 @@ button:focus { outline: none; }
 		letter-spacing: 1px;
 	}
 
+	#rc .antenna_label {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+	}
+	#rc .antenna_label .label { margin: 0; white-space: nowrap; font-size: 17px; }
+	#rc .antenna_label .auto_mode {
+		width: 58px;
+		height: 25px;
+		border-radius: 5px;
+		font-size: 13px;
+		font-weight: bold;
+	}
+	#rc .antenna_label .auto_mode.auto_active { background-color: rgb(84, 210, 255); }
+
 	#rc .antenna_btns_container {
 		width: 90%;
 		height: 100%;

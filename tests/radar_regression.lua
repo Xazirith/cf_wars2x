@@ -52,9 +52,11 @@ local profile = CONFIG.radarEngine.profiles.ka347
 check(M.strength(profile,18,50,0,0.2,1) > M.strength(profile,9,50,0,0.2,1), 'larger return')
 check(M.strength(profile,9,50,0,0.2,1) > M.strength(profile,9,50,0.19,0.2,1), 'beam attenuation')
 local c = CONFIG.radarEngine
-check(profile.beamWidth == 56 and profile.range >= 1500, 'wide long-range default profile')
+check(c.processingInterval == 8 and c.discoveryInterval <= 50 and c.obstruction.refreshInterval <= 25,
+    'high-speed acquisition uses the configured fast scan and refresh intervals')
+check(profile.beamWidth == 30 and profile.range >= 1500, 'wide long-range default profile')
 check(M.strength(profile,9,900,math.rad(15),math.rad(profile.beamWidth/2),1) >= c.acquireThreshold, 'distant wide-angle target has sufficient signal')
-check(M.strength(profile,9,350,math.rad(20),math.rad(profile.beamWidth/2),1) >= c.acquireThreshold, 'distant target inside widened beam is detectable')
+check(M.strength(profile,9,350,math.rad(14),math.rad(profile.beamWidth/2),1) >= c.acquireThreshold, 'distant target inside widened beam is detectable')
 check(not M.accept(c.acquireThreshold - 0.0001, false, c), 'below acquisition threshold')
 check(M.accept((c.acquireThreshold + c.releaseThreshold)/2, true, c), 'retained above release threshold')
 check(not M.accept(c.releaseThreshold - 0.0001, true, c), 'below release threshold')
@@ -67,7 +69,7 @@ local entities = {
     [1] = { pos=v(0,0), vel=v(0,0), forward=v(0,1), model=1 },
     [2] = { pos=v(0,60), vel=v(0,-20), forward=v(0,-1), model=2 },
     [3] = { pos=v(1,65), vel=v(0,-30), forward=v(0,-1), model=3 },
-    [4] = { pos=v(100,60), vel=v(0,-20), forward=v(0,-1), model=4 },
+    [4] = { pos=v(2000,60), vel=v(0,-20), forward=v(0,-1), model=4 },
 }
 local modes, transmitting = {front=3,rear=3}, {front=true,rear=false}
 local obstructions, handles, exportsTable, seen = {}, {}, {}, {}
@@ -92,10 +94,14 @@ UTIL = { EnumerateVehicles=function() local ids={}; for id in pairs(entities) do
 Citizen = { Wait=function() end, CreateThread=function() end }
 exports = function(name, fn) exportsTable[name] = fn end
 DoesEntityExist = function(id) return entities[id] ~= nil end
+HasCollisionLoadedAroundEntity = function() return true end
+HasEntityClearLosToEntity = function() return true end
 IsEntityAVehicle = function(id) return entities[id] ~= nil end
 NetworkGetEntityIsNetworked = function() return false end
 NetworkGetNetworkIdFromEntity = function() return 0 end
 GetEntityModel = function(id) return entities[id].model end
+IsThisModelABike = function(model) return model == 999 end
+IsThisModelABicycle = function(model) return model == 998 end
 GetEntityCoords = function(id) return entities[id].pos end
 GetEntityVelocity = function(id) return entities[id].vel end
 GetEntityForwardVector = function(id) return entities[id].forward end
@@ -128,8 +134,19 @@ end
 dofile('cl_radar_engine.lua')
 local function tick(dt) time=time+(dt or c.processingInterval); probeStarts=0; startedFront=0; startedRear=0; RADAR:RunThreads(); check(probeStarts <= c.obstruction.maxProbesPerTick * (transmitting.front and transmitting.rear and 2 or 1),'per-antenna probe budget') end
 local function reading() return RADAR:GetVehiclesForAntenna().front end
+RADAR:SetRadarLOSDebug(true)
 tick(); check(reading()[1] == nil, 'pending probes do not produce returns')
+local debugPending = RADAR:GetRadarLOSDebug()
+check(#debugPending > 0 and debugPending[1].status == 'pending' and #debugPending[1].samples == 2,
+    'debug exposes the actual pending probe endpoints')
 tick(); check(reading()[1] and reading()[1].veh == 3, 'fastest live target acquired')
+local hasClearProbe = false
+for _, record in ipairs(RADAR:GetRadarLOSDebug()) do
+    if record.status == 'clear' and record.samples and record.samples[1] and record.samples[1].status == 'clear' then hasClearProbe = true end
+end
+check(hasClearProbe, 'debug exposes completed clear collision probes')
+RADAR:SetRadarLOSDebug(false)
+check(#RADAR:GetRadarLOSDebug() == 0, 'disabling debug discards LOS records')
 check(reading()[2] and reading()[2].veh == 3, 'fastest captured')
 check(RADAR:GetVehiclesForAntenna().front.liveFast == nil, 'no second live target exposed')
 check(math.abs(reading()[1].speed-30)<0.01 and reading()[1].dir == 2,'front closing direction matches Wraith UI')
@@ -154,9 +171,9 @@ end
 tick(60)
 entities[2].pos = v(0,70)
 tick(100)
-check(reading()[1] and reading()[1].veh == 2, 'moving target retains recent clear result during pending refresh')
+check(reading()[1] and reading()[1].veh == 2, 'recent verified visibility survives pending refresh')
 pendingRefresh = false
-tick(25)
+tick(25); tick(25); tick(25)
 check(reading()[1] and reading()[1].veh == 2, 'moving refresh completes after crossing movement threshold')
 GetShapeTestResultIncludingMaterial = nativeResult
 entities[2].pos = v(0,60)
@@ -245,6 +262,14 @@ obstructions[3] = {material=0x46CA81E8}
 time=time+2000; tick(); tick(); check(reading()[1] == nil, 'building strongly attenuates return')
 obstructions[3] = nil
 time=time+2000; tick(); tick(); check(reading()[1] ~= nil, 'return reacquired after obstruction')
+-- Visibility and collision availability must independently deny a cached target.
+HasEntityClearLosToEntity = function() return false end
+tick(); check(reading()[1] == nil and reading()[2] == nil, 'entity visibility clears live and captured readings')
+HasEntityClearLosToEntity = function() return true end
+HasCollisionLoadedAroundEntity = function() return false end
+tick(); check(reading()[1] == nil, 'unloaded collision denies the reading')
+HasCollisionLoadedAroundEntity = function() return true end
+
 time=time+c.maxReadingAge+1; check(reading()[1] == nil, 'stale reading expires')
 entities[5] = {pos=v(0,-60),vel=v(0,18),forward=v(0,1),model=5}
 transmitting.rear = true
@@ -290,12 +315,12 @@ for _, y in ipairs({-5.0, -3.0, -2.5, -2.0, -1.0}) do
     check(hit and hit.veh == 5, 'close following target acquired at y='..y)
     check(hit and hit.speed > 19.0, 'close following speed projects along a valid beam point at y='..y)
 end
-RADAR:SetAntennaMode('rear',1)
-time=time+300; tick(); tick()
-check(RADAR:GetVehiclesForAntenna().rear[1] ~= nil, 'close following traffic is detected in same mode')
 RADAR:SetAntennaMode('rear',2)
 time=time+300; tick(); tick()
-check(RADAR:GetVehiclesForAntenna().rear[1] == nil, 'opposite mode excludes same-direction following traffic')
+check(RADAR:GetVehiclesForAntenna().rear[1] ~= nil, 'approaching rear traffic is detected in opposite mode')
+RADAR:SetAntennaMode('rear',1)
+time=time+300; tick(); tick()
+check(RADAR:GetVehiclesForAntenna().rear[1] == nil, 'same mode excludes approaching rear traffic')
 RADAR:SetAntennaMode('rear',3)
 obstructions[5] = {entity=99}
 time=time+300; tick(); tick()
@@ -312,23 +337,27 @@ RADAR:ToggleAntenna('front')
 check(exportsTable.SetRadarAntennaProfile('front','k'), 'profile change accepted')
 check(not exportsTable.SetRadarAntennaProfile('bad','k'), 'invalid antenna rejected')
 -- Exercise cone boundaries and actual antenna-to-vehicle speed projection on
--- both sides, with equal 25-degree geometry and unobstructed probes.
+-- both sides, with equal 10-degree geometry and unobstructed probes.
 RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
 RADAR:ToggleAntenna('rear'); RADAR:ToggleAntenna('rear')
 for id in pairs(entities) do if id ~= 1 then entities[id] = nil end end
-entities[2] = {pos=v(58*math.tan(math.rad(25)),60),vel=v(0,-20),forward=v(0,-1),model=2}
-entities[5] = {pos=v(58*math.tan(math.rad(25)),-60),vel=v(0,20),forward=v(0,1),model=5}
+entities[2] = {pos=v(58*math.tan(math.rad(10)),60),vel=v(0,-20),forward=v(0,-1),model=2}
+entities[5] = {pos=v(58*math.tan(math.rad(10)),-60),vel=v(0,20),forward=v(0,1),model=5}
 time=time+2000; tick(); tick()
 local frontAngle, rearAngle = RADAR:GetVehiclesForAntenna().front[1], RADAR:GetVehiclesForAntenna().rear[1]
 check(frontAngle and rearAngle, 'both antennas acquire within tightened cones')
-check(math.abs(frontAngle.speed - 20*math.cos(math.rad(25))) < 0.01 and math.abs(rearAngle.speed - 20*math.cos(math.rad(25))) < 0.01,
-    'both antennas report cosine-reduced 25-degree target speed')
-entities[2].pos, entities[5].pos = v(58*math.tan(math.rad(34)),60), v(58*math.tan(math.rad(34)),-60)
+check(math.abs(frontAngle.speed - 20*math.cos(math.rad(10))) < 0.01 and math.abs(rearAngle.speed - 20*math.cos(math.rad(10))) < 0.01,
+    'both antennas report cosine-reduced 10-degree target speed')
+entities[2].pos, entities[5].pos = v(58*math.tan(math.rad(12)),60), v(58*math.tan(math.rad(12)),-60)
+time=time+200; tick(); tick()
+check(RADAR:GetVehiclesForAntenna().front[1] and RADAR:GetVehiclesForAntenna().rear[1],
+    'both antennas acquire oncoming traffic 12 degrees off-axis')
+entities[2].pos, entities[5].pos = v(1000*math.sin(math.rad(20)),2+1000*math.cos(math.rad(20))), v(1000*math.sin(math.rad(20)),-2-1000*math.cos(math.rad(20)))
 tick()
 check(not RADAR:GetVehiclesForAntenna().front[1] and not RADAR:GetVehiclesForAntenna().rear[1],
     'both antennas reject vehicles outside tightened cones')
-entities[2].pos = v(58*math.tan(math.rad(29)),60)
-entities[5].pos = v(58*math.tan(math.rad(29)),-60)
+entities[2].pos = v(1000*math.sin(math.rad(15.05)),2+1000*math.cos(math.rad(15.05)))
+entities[5].pos = v(1000*math.sin(math.rad(15.05)),-2-1000*math.cos(math.rad(15.05)))
 time=time+200; tick(); tick()
 check(RADAR:GetVehiclesForAntenna().front[1] and RADAR:GetVehiclesForAntenna().rear[1],
     'front and rear acquire vehicle bodies overlapping the beam edge')
@@ -366,6 +395,98 @@ local roadAligned = RADAR:GetVehiclesForAntenna().front[1]
 check(roadAligned and roadAligned.speed > 19.99, 'heading does not impose a second cosine on road-aligned target')
 entities[1].forward = v(0,1)
 
+-- A visible car in front of the target blocks it, even when the native probe says clear.
+RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
+RADAR:ToggleAntenna('rear')
+for id in pairs(entities) do if id ~= 1 then entities[id] = nil end end
+entities[2] = {pos=v(0,60),vel=v(0,-10),forward=v(0,-1),model=2}
+entities[3] = {pos=v(0,150),vel=v(0,-30),forward=v(0,-1),model=3}
+time=time+2000; tick(); tick()
+check(reading()[1] and reading()[1].veh == 2, 'near car blocks faster distant car')
+entities[2].pos = v(15,60)
+time=time+2000; tick(); tick()
+check(reading()[1] and reading()[1].veh == 3, 'distant car returns when blocker moves aside')
+RADAR:ToggleAntenna('rear')
+-- Nearly perpendicular traffic approaching the antenna must not be discarded
+-- by the same/opposite-heading deadband.
+RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
+for id in pairs(entities) do if id ~= 1 then entities[id] = nil end end
+entities[1].forward = v(0,1)
+entities[2] = {pos=v(0,100),vel=v(-30,-0.2),forward=v(-1,0),model=2}
+modes.front = 2
+time=time+2000; tick(); tick()
+check(reading()[1] and reading()[1].veh == 2 and reading()[1].speed < 0.3, 'near perpendicular target travel inside cone gives a small radial reading')
+-- Crossing the beam reverses radial sign even though the road direction is unchanged.
+entities[2].pos, entities[2].vel = v(-10,100), v(30,0)
+time=time+500; tick(); tick()
+check(reading()[1] and reading()[1].veh == 2, 'opposite mode detects crossing vehicle approaching beam axis')
+entities[2].pos = v(10,100)
+time=time+500; tick(); tick()
+check(reading()[1] and reading()[1].veh == 2, 'opposite mode retains crossing vehicle after it passes the beam axis')
+modes.front = 1
+time=time+500; tick(); tick()
+check(reading()[1] and reading()[1].veh == 2, 'same mode detects ambiguous crossing traffic')
+modes.front = 2
+entities[2].pos, entities[2].vel = v(0,100), v(-30,0)
+time=time+500; tick(); tick()
+RADAR:SetRadarLOSDebug(true)
+entities[2].vel = v(-30,0)
+tick(); tick()
+local sawZero = false
+for _, record in ipairs(RADAR:GetRadarLOSDebug()) do
+    if record.vehicle == 2 and record.status == 'clear' then sawZero = true end
+end
+check(reading()[1] and reading()[1].speed < 0.001 and reading()[1].dir == 0 and sawZero,
+    'exactly perpendicular moving target is tracked with zero radial speed and no direction')
+entities[2].vel = v(0,0)
+tick(); tick()
+check(not reading()[1], 'stationary vehicles do not become moving targets')
+entities[2].vel = v(-30,-0.05)
+tick(); tick()
+check(reading()[1] and reading()[1].speed > 0 and reading()[1].speed < 0.1,
+    'very small nonzero approaching speed can be detected')
+entities[2].pos = v(200,100)
+tick(); tick()
+local sawCone = false
+for _, record in ipairs(RADAR:GetRadarLOSDebug()) do
+    if record.vehicle == 2 and record.reason == 'outside cone' then sawCone = true end
+end
+check(not reading()[1] and sawCone, 'target outside cone is identified in debug')
+RADAR:SetRadarLOSDebug(false)
+modes.front = 3
+-- Moving through the patrol center must transfer the live target and remove
+-- its old antenna's captured peak rather than displaying it on both ends.
+RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
+RADAR:ToggleAntenna('rear'); RADAR:ToggleAntenna('rear')
+for id in pairs(entities) do if id ~= 1 then entities[id] = nil end end
+entities[1].forward, entities[1].vel = v(0,1), v(0,0)
+entities[2] = {pos=v(0,60),vel=v(0,-20),forward=v(0,-1),model=2}
+modes.front, modes.rear = 3, 3
+time=time+2000; tick(); tick()
+check(RADAR:GetVehiclesForAntenna().front[1] and RADAR:GetVehiclesForAntenna().front[2], 'front target and capture acquired before crossing')
+entities[2].pos = v(0,-60)
+time=time+200; tick(); tick()
+check(not RADAR:GetVehiclesForAntenna().front[1] and not RADAR:GetVehiclesForAntenna().front[2], 'front clears target and capture after it moves behind')
+check(RADAR:GetVehiclesForAntenna().rear[1] and RADAR:GetVehiclesForAntenna().rear[1].veh == 2, 'rear acquires target after it moves behind')
+-- At highway speed a target travels over a meter per 25ms update. It should
+-- stay visible across repeated asynchronous refreshes while LOS remains clear.
+RADAR:ToggleAntenna('front'); RADAR:ToggleAntenna('front')
+entities[2].pos, entities[2].vel = v(0,150), v(0,-45)
+time=time+500; tick(); tick()
+for _ = 1, 20 do
+    entities[2].pos = v(0, entities[2].pos.y - 1.125)
+    tick(25)
+    check(reading()[1] and reading()[1].veh == 2, 'clear fast target remains visible across refresh')
+end
+-- Geometric occlusion works for remote vehicles beyond the native vehicle trace range.
+check(M.vehicleBlocksSegment(v(0,0,1),v(0,200,1),v(0,100,1),1,1), 'vehicle blocks distant beam')
+check(not M.vehicleBlocksSegment(v(0,0,1),v(0,200,1),v(4,100,1),1,1), 'adjacent vehicle leaves beam clear')
+check(not M.vehicleBlocksSegment(v(0,0,1),v(0,200,1),v(0,100,10),1,1), 'overpass vehicle does not block beam')
+check(M.strength(profile,9,500,0,0.5,0.3) < M.strength(profile,9,500,0,0.5,1), 'motorcycle reflectivity reduces signal')
+-- The probe scheduling stress tests intentionally place all vehicles on top of
+-- the same sightline, so isolate scheduling from the occlusion tests above.
+local originalVehicleBlocks = M.vehicleBlocksSegment
+M.vehicleBlocksSegment = function() return false end
 -- Saturate one side with delayed native probes while the opposite side has a
 -- clear target. Repeat in the other direction to catch shared-cap starvation.
 local oldProbeResult = GetShapeTestResultIncludingMaterial
@@ -417,11 +538,12 @@ for i = 1, 35 do entities[10+i] = {pos=v(0,100+i),vel=v(0,-20),forward=v(0,-1),m
 time=time+2000
 for _ = 1, 18 do tick() end
 for i = 1, 35 do check(seen[10+i], 'dense traffic candidate was never sampled: '..i) end
+M.vehicleBlocksSegment = originalVehicleBlocks
 -- Load the actual Wraith lock and passenger handlers, without running game threads.
-local events = {}
+local events, nui = {}, {}
 Citizen.CreateThread = function() end
 Citizen.SetTimeout = function(_, fn) fn() end
-RegisterNUICallback = function() end
+RegisterNUICallback = function(name, fn) nui[name] = fn end
 RegisterNetEvent = function() end
 AddEventHandler = function(name, fn) events[name] = fn end
 DecorRegister = function() end
@@ -432,6 +554,33 @@ dofile('cl_sync.lua')
 RADAR.vars.power = true
 RADAR.vars.displayed = true
 RADAR.vars.hidden = false
+PLY.CanControlRadar = function() return true end
+local synced = {}
+SYNC.SendAntennaMode = function(_, ant, mode) synced[ant] = mode end
+local function pressMode(ant, mode)
+    nui.setAntennaMode({value=ant, mode=tostring(mode)}, function() end)
+end
+pressMode('front', 1); pressMode('front', 2)
+check(RADAR:GetAntennaMode('front') == 3 and synced.front == 3, 'front SAME and OPP can both be enabled and synced')
+pressMode('rear', 2); pressMode('rear', 1)
+check(RADAR:GetAntennaMode('rear') == 3 and synced.rear == 3, 'rear SAME and OPP can both be enabled and synced')
+for _, ant in ipairs({'front', 'rear'}) do
+    check(RADAR:CheckVehicleDataFitsMode(ant, 'same') and RADAR:CheckVehicleDataFitsMode(ant, 'opp'),
+        ant .. ' combined mode accepts both movement directions')
+end
+pressMode('front', 1)
+check(RADAR:GetAntennaMode('front') == 2 and RADAR:GetAntennaMode('rear') == 3 and synced.front == 2,
+    'front mode switch is independent from rear')
+pressMode('front', 2)
+check(RADAR:GetAntennaMode('front') == 0 and synced.front == 0, 'both switches can be turned off')
+pressMode('front', 3)
+check(RADAR:GetAntennaMode('front') == 3 and synced.front == 3, 'front AUTO enables and syncs both modes')
+pressMode('front', 3)
+check(RADAR:GetAntennaMode('front') == 3, 'AUTO remains enabled when pressed again')
+pressMode('rear', 1); pressMode('rear', 3)
+check(RADAR:GetAntennaMode('rear') == 3 and synced.rear == 3, 'rear AUTO restores both modes')
+pressMode('front', 1)
+check(RADAR:GetAntennaMode('front') == 2 and RADAR:GetAntennaMode('rear') == 3, 'manual switch changes only the selected AUTO antenna')
 RADAR.vars.antennas.front.xmit = true
 RADAR.vars.settings.fastDisplay = true
 RADAR.GetVehiclesForAntenna = function() return {front={{veh=3,speed=20/2.236936,dir=1},{veh=2,speed=30/2.236936,dir=2}},rear={}} end

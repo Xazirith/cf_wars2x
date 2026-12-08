@@ -145,19 +145,23 @@ CONFIG.uiDefaults =
 }
 -- Directional radar settings. Values are gameplay approximations, not RF specifications.
 CONFIG.radarEngine = {
-    discoveryInterval = 100, processingInterval = 25,
+    -- Aim for roughly 120 updates/second; actual timing is limited by client frames.
+    discoveryInterval = 50, processingInterval = 8,
     acquireThreshold = 0.003, releaseThreshold = 0.002, switchRatio = 1.2,
     fastSwitchDelta = 1.0, maxReadingAge = 750, trafficHoldTime = 1000,
     obstruction = {
-        refreshInterval = 50, maxAge = 250, timeout = 1500,
-        maxMovement = 8.0, maxProbesPerTick = 16,
+        refreshInterval = 25, maxAge = 250, timeout = 1500,
+        maxMovement = 8.0, maxProbesPerTick = 6,
         -- A clear line of sight is required; blocked samples return no signal.
     },
+    -- Relative radar reflectivity; bikes produce a weaker return than cars.
+    motorcycleReflectivity = 0.3,
+    bicycleReflectivity = 0.15,
     profiles = {
-        k = { band = 'K', frequencyGHz = 24.150, beamWidth = 56.0, power = 1.0, sensitivity = 1.05, range = 1500.0, offAxis = 0.9 },
-        ka338 = { band = 'Ka', frequencyGHz = 33.8, beamWidth = 56.0, power = 1.05, sensitivity = 0.95, range = 1450.0, offAxis = 1.0 },
-        ka347 = { band = 'Ka', frequencyGHz = 34.7, beamWidth = 56.0, power = 1.0, sensitivity = 1.0, range = 1500.0, offAxis = 1.0 },
-        ka355 = { band = 'Ka', frequencyGHz = 35.5, beamWidth = 56.0, power = 0.95, sensitivity = 1.05, range = 1400.0, offAxis = 1.1 }
+        k = { band = 'K', frequencyGHz = 24.150, beamWidth = 30.0, power = 1.0, sensitivity = 1.05, range = 1500.0, offAxis = 0.9 },
+        ka338 = { band = 'Ka', frequencyGHz = 33.8, beamWidth = 30.0, power = 1.05, sensitivity = 0.95, range = 1450.0, offAxis = 1.0 },
+        ka347 = { band = 'Ka', frequencyGHz = 34.7, beamWidth = 30.0, power = 1.0, sensitivity = 1.0, range = 1500.0, offAxis = 1.0 },
+        ka355 = { band = 'Ka', frequencyGHz = 35.5, beamWidth = 30.0, power = 0.95, sensitivity = 1.05, range = 1400.0, offAxis = 1.1 }
     },
     antennas = {
         front = { profile = 'ka347', offset = { x = 0.0, y = 2.0, z = 0.5 } },

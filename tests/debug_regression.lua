@@ -30,13 +30,29 @@ GetOffsetFromEntityInWorldCoords = function() return {x=0,y=0,z=0} end
 GetEntityCoords = function() return {x=100,y=100,z=0} end
 GetEntityVelocity = function() return {x=0,y=26.8224,z=0} end
 GetVehicleNumberPlateText = function() return ' TEST123 ' end
-PLY = {veh=1}
-CONFIG = {radarEngine={antennas={front={offset={x=0,y=0,z=0}},rear={offset={x=0,y=0,z=0}}}}}
+PLY = {veh=1, CanViewRadar=function() return true end}
+CONFIG = {radarEngine={antennas={front={profile='test',offset={x=0,y=0,z=0}},rear={profile='test',offset={x=0,y=0,z=0}}},
+    profiles={test={range=1000,beamWidth=90}}}}
+local rearOn = false
+local losEnabled = false
 RADAR = {
-    GetSettingValue=function() return 'mph' end,
+    GetSettingValue=function(_, key) return key == 'speedType' and 'mph' or 0.5 end,
     GetVehiclesForAntenna=function() return {front={{veh=2,speed=13.4112}},rear={}} end,
-    IsAntennaTransmitting=function(_, ant) return ant == 'front' end,
+    IsAntennaTransmitting=function(_, ant) return ant == 'front' or rearOn end,
+    CanPerformMainTask=function() return true end,
+    GetAntennaMode=function() return 3 end,
+    SetRadarLOSDebug=function(_, value) losEnabled=value end,
+    GetRadarLOSDebug=function() return {
+        { from={x=0,y=0,z=0},to={x=10,y=10,z=0}, samples={{from={x=0,y=0,z=0},to={x=1,y=2,z=0},status='clear'},
+            {from={x=0,y=0,z=0},to={x=3,y=4,z=0},hit={x=2,y=3,z=0},status='blocked'},
+            {from={x=0,y=0,z=0},to={x=5,y=6,z=0},status='pending'}} },
+        { antenna='front', vehicle=2, reason='outside cone', status='rejected',
+            from={x=0,y=0,z=0}, to={x=7,y=8,z=0} }
+    } end,
 }
+GetEntityForwardVector=function() return {x=0,y=1,z=0} end
+local beamLines = {}
+DrawLine=function(...) beamLines[#beamLines+1] = {...} end
 BeginTextCommandThefeedPost=function() end; EndTextCommandThefeedPostTicker=function() end
 SetTextFont=function() end; SetTextScale=function() end; SetTextColour=function() end; SetTextOutline=function() end
 BeginTextCommandDisplayText=function() end
@@ -53,12 +69,32 @@ source = 65535; events['cf_wars2x:toggleRadarDebug']()
 check(thread ~= nil, 'server toggle starts overlay')
 drawn = {}
 local ok, err = coroutine.resume(thread); assert(ok, err)
-check(drawn[2]:find('FRONT live %[TEST123%] actual 60.00 | radar 30.00 mph | angle 45.0 deg') ~= nil,
+check(losEnabled, 'server toggle enables collection of actual LOS probes')
+check(drawn[4]:find('FRONT live %[TEST123%] actual 60.00 | radar 30.00 mph | angle 45.0 deg') ~= nil,
     'overlay shows target plate, actual speed, radar speed and LOS angle')
-check(drawn[3] == 'REAR: antenna not transmitting', 'rear state shown independently')
+check(drawn[5] == 'REAR: antenna not transmitting', 'rear state shown independently')
+check(drawn[6]:find('outside cone', 1, true), 'filtered target reason is shown')
+check(#beamLines > 0 and beamLines[1][8] == 210, 'transmitting front antenna draws cyan cone')
+check(math.abs(beamLines[1][4]) > 170 and beamLines[1][5] > 170, 'front cone uses configured angle and preview range')
+local clear, blocked, pending, filtered = false, false, false, false
+for _, line in ipairs(beamLines) do
+    if line[7] == 60 and line[8] == 255 then clear = true end
+    if line[7] == 255 and line[8] == 60 and line[4] == 2 and line[5] == 3 then blocked = true end
+    if line[7] == 255 and line[8] == 210 then pending = true end
+    if line[7] == 220 and line[8] == 80 then filtered = true end
+end
+check(clear and blocked and pending and filtered, 'LOS shows clear, blocked, pending and filtered targets')
+rearOn, beamLines = true, {}
+ok, err = coroutine.resume(thread); assert(ok, err)
+local rearDrawn = false
+for _, line in ipairs(beamLines) do
+    if line[7] == 255 and line[8] == 120 and line[5] < 0 then rearDrawn = true end
+end
+check(rearDrawn, 'transmitting rear antenna draws orange cone behind vehicle')
 events['cf_wars2x:toggleRadarDebug']()
 ok, err = coroutine.resume(thread); assert(ok, err)
 check(coroutine.status(thread) == 'dead', 'second server toggle stops overlay')
+check(not losEnabled, 'debug disable stops collecting LOS probes')
 local originalReadings = RADAR.GetVehiclesForAntenna
 RADAR.GetVehiclesForAntenna = function() error('simulated debug failure') end
 events['cf_wars2x:toggleRadarDebug']()

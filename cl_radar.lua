@@ -1547,11 +1547,13 @@ RegisterNUICallback( "setAntennaMode", function( data, cb )
 			if ( RADAR:IsMenuOpen() ) then
 				RADAR:CloseMenu()
 			else
-				-- Change the mode for the designated antenna, pass along a callback which contains data from this NUI callback
-				RADAR:SetAntennaMode( data.value, tonumber( data.mode ) )
-
-				-- Sync
-				SYNC:SendAntennaMode( data.value, tonumber( data.mode ) )
+				-- SAME and OPP are independent switches. Both enabled is mode 3.
+				local ant, bit = data.value, tonumber( data.mode )
+				if ( ( ant == "front" or ant == "rear" ) and ( bit == 1 or bit == 2 or bit == 3 ) ) then
+					local mode = bit == 3 and 3 or ( RADAR:GetAntennaMode( ant ) ~ bit )
+					RADAR:SetAntennaMode( ant, mode )
+					SYNC:SendAntennaMode( ant, mode )
+				end
 			end
 		end
 	end

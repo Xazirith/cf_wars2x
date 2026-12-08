@@ -320,6 +320,7 @@ function setAntennaXmit( ant, state )
 // Sets the mode lights for the given antenna
 function setAntennaMode( ant, mode )
 {
+	$( "#" + ant + "AutoMode" ).toggleClass( "auto_active", mode == modes.both ).attr( "aria-pressed", mode == modes.both ? "true" : "false" );
 	// Light up the 'same' led if the given mode is the same mode, otherwise blank it 
 	setLight( ant, "modes", "same", mode == modes.same || mode == modes.both );
 	
@@ -409,6 +410,7 @@ function setPlate( cam, plate, index )
 // Clears the same, opp, fast, and lock leds for the given antenna
 function clearModes( ant )
 {
+	$( "#" + ant + "AutoMode" ).removeClass( "auto_active" ).attr( "aria-pressed", "false" );
 	// Iterate through the modes and clear them 
 	for ( let i in elements.antennas[ant].modes )
 	{

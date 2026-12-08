@@ -21,6 +21,8 @@ Although these can be viewed ingame through the operator manual, the default key
 | Lock/unlock rear plate    | Numpad 6                  | Locks the plate currently caught by the rear plate reader, an audible beep will also be heard unless the plate reader audio option in the operator menu is changed. |
 | Toggle keylock            | L                         | Toggles the keylock state. When enabled, none of the keybinds will work until keylock is toggled again. |
 
+On the remote, press **AUTO** beside the front or rear antenna to enable SAME and OPP together for that antenna. Both indicator lights illuminate, and the AUTO button turns blue. The individual SAME and OPP buttons remain independent switches; pressing either changes only that direction on that antenna.
+
 ## Script configuration
 All of the configuration for the Wraith ARS 2X is done inside the `config.lua` file, below is a copy of the configuration file. All of the options have comments to describe what they do, along with the available options you can set. You have the ability to change the key binds for the large and small key set, the default operator menu options, and the default UI element scale and safezone. 
 ```lua
@@ -157,10 +159,11 @@ receding. The antenna world position rotates with the cruiser, and its heading
 controls the cone. Cosine error depends on the angle between target travel and the
 actual antenna-to-target line, so an angled cruiser and road geometry affect the
 reading without a separate cruiser-heading multiplier. A vehicle traveling off-axis
-can read lower than its ground speed. Same/opp filtering compares horizontal velocities; at low
-speed it uses vehicle forward orientation. A short configurable deadband retains
-the last unambiguous classification through small changes of direction, then
-rejects ambiguous crossing traffic. This is not a road-lane or road-graph model,
+can read lower than its ground speed. Opposite mode selects targets closing on
+the cruiser; same mode selects targets moving away, using relative radial motion.
+When motion is nearly perpendicular to the line of sight, either mode accepts it:
+the closing/receding sign can flip as a crossing vehicle passes the beam axis.
+This is not a road-lane or road-graph model,
 so tight bends, stopped or reversing vehicles and intersections need in-game
 assessment. Direction modes now describe traffic movement rather than the old
 fixed detection lines.
@@ -195,6 +198,10 @@ operator settings retain their values and receive the new default volume. If the
 browser suspends audio, interact with the radar remote; audio startup errors are
 reported in F8.
 
+The default beam width is 30 degrees total, or 15 degrees on each side of the
+antenna axis. This is separate from the angle between a target’s direction of travel
+and the line to the antenna: near-perpendicular travel yields a small radial speed.
+
 The fixed cone also checks target vehicle bounds when its center falls outside
 the beam or overlaps the antenna origin. Edge and center samples allow a partially
 intersecting vehicle to be detected, including very close following traffic; the
@@ -203,13 +210,18 @@ line-of-sight sample remains required.
 
 Admins can toggle `/radardebug` to compare each antenna's selected live target. The overlay shows plate, actual velocity magnitude, live radar
 speed and the acute angle between target velocity and antenna-to-target line.
+It also draws the horizontal cone preview in the world: cyan for the front antenna and orange for the rear, only while each is transmitting. The preview is capped at 250 metres for readability; the actual range can be longer and depends on the selected mode and sensitivity.
+The engine's target line-of-sight checks are shown in green (clear), red (blocked), and yellow (pending). Collision-probe lines stop at the reported hit point; other visibility failures use a red line to the target. A short-lived result may be reused during a refresh.
+Purple lines identify filtered candidates; the overlay lists up to three nearby blocked, pending, or filtered targets and their reasons. A moving target with no radial speed may be tracked as zero, with no direction indicated; this does not measure its ground speed.
 Speeds use the radar's selected mph/km/h setting and are sampled at slightly
 different instants; fast captures and locked historical speeds are not live
 targets. The command requires one of the server ACE permissions
 `command.radardebug`, `cf_admin.manage`, `group.admin`, or `admin`.
 
 Discovery enumerates streamed vehicles once per `discoveryInterval` while the
-radar is active and filters by range. Return processing runs at
+radar is active and filters by range. The default 8 ms processing interval targets
+approximately 120 updates per second, subject to client frame timing and workload;
+discovery runs every 50 ms and LOS refreshes every 25 ms. Return processing runs at
 `processingInterval`; obstruction probes start only after field and mode filtering,
 are cached, and each antenna has its own rotating candidate queue and full
 `maxProbesPerTick` allowance. With both transmitting, up to twice that number of

@@ -6,6 +6,33 @@ local state = { front = {}, rear = {} }
 local lastDiscovery, lastVehicle, lastVehicleIdentity, lastRole = nil, nil, nil, nil
 local generation = 0
 local orphaned, outstanding = {}, { front = 0, rear = 0 }
+local losDebugEnabled, losDebug = false, { front = {}, rear = {} }
+
+function RADAR:SetRadarLOSDebug(enabled)
+    losDebugEnabled = enabled == true
+    losDebug = { front = {}, rear = {} }
+end
+
+function RADAR:GetRadarLOSDebug()
+    local out, now = {}, GetGameTimer()
+    if not losDebugEnabled then return out end
+    for _, ant in ipairs(names) do
+        for veh, record in pairs(losDebug[ant]) do
+            if now >= record.time and now - record.time <= 300 and DoesEntityExist(veh) then
+                out[#out+1] = record
+            else
+                losDebug[ant][veh] = nil
+            end
+        end
+    end
+    return out
+end
+
+local function recordLOS(tx, target, pos, status, reason, samples)
+    if not losDebugEnabled then return end
+    losDebug[tx.antenna][target] = { antenna=tx.antenna, vehicle=target,
+        from=tx.position, to=pos, status=status, reason=reason, samples=samples, time=GetGameTimer() }
+end
 -- Bound all native handles, including tests being drained after invalidation.
 local maxOutstanding = cfg.obstruction.maxProbesPerTick * 8
 
@@ -109,18 +136,25 @@ end
 -- A return requires a clear path on at least one sample. The target itself is
 -- not an obstruction; any other collision blocks that sample.
 local function sampleFactor(hit, entity, material, target)
-    if hit == false or hit == 0 or hit == nil or entity == target then return 1.0 end
+    if hit == false or hit == 0 then return 1.0 end
+    if hit == true or hit == 1 then return entity == target and 1.0 or 0.0 end
     return 0.0
 end
 
 local function poll(entry, target, now)
     if not entry.pending then return end
-    for _, probe in pairs(entry.pending) do
+    for index, probe in pairs(entry.pending) do
         if not probe.done then
-            local status, hit, _, _, material, entity = GetShapeTestResultIncludingMaterial(probe.handle)
+            local status, hit, endPos, _, material, entity = GetShapeTestResultIncludingMaterial(probe.handle)
             if status ~= 1 then outstanding[probe.antenna] = outstanding[probe.antenna] - 1 end
             if status == 2 and now >= probe.started and now - probe.started <= cfg.obstruction.maxAge then
                 probe.done, probe.factor = true, sampleFactor(hit, entity, material, target)
+                if losDebugEnabled then
+                    entry.debugSamples = entry.debugSamples or {}
+                    entry.debugSamples[index] = { from=probe.from, to=probe.to,
+                        hit=probe.factor == 0 and endPos or nil,
+                        status=probe.factor == 1 and 'clear' or 'blocked' }
+                end
                 -- A single clear sample establishes partial visibility. Publish it
                 -- immediately, but continue draining the other native handle.
                 if probe.factor == 1.0 then
@@ -173,6 +207,34 @@ Citizen.CreateThread(function()
     end
 end)
 
+-- Vehicle collision probes can miss remote vehicles at distance. Test both
+-- sightline samples against streamed vehicle bounds across the full beam range.
+local function vehicleObstructs(tx, candidate)
+    local min, max = GetModelDimensions(candidate.identity.model)
+    local halfWidth = math.max(0.25, math.min(1.5, (max.x - min.x) * 0.35))
+    local endpoints = {
+        GetOffsetFromEntityInWorldCoords(candidate.veh, -halfWidth, 0.0, 0.3),
+        GetOffsetFromEntityInWorldCoords(candidate.veh, halfWidth, 0.0, 0.3)
+    }
+    local blocked = { false, false }
+    for _, other in ipairs(pool) do
+        if other.veh ~= candidate.veh and validVehicle(other.veh, other.identity) then
+            local lo, hi = GetModelDimensions(other.identity.model)
+            local center = GetOffsetFromEntityInWorldCoords(other.veh,
+                (lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, (lo.z + hi.z) * 0.5)
+            local radius = math.max(0.2, (hi.x - lo.x) * 0.5)
+            local halfHeight = math.max(0.3, (hi.z - lo.z) * 0.5)
+            for i = 1, 2 do
+                if not blocked[i] and M.vehicleBlocksSegment(tx.position, endpoints[i], center, radius, halfHeight) then
+                    blocked[i] = true
+                end
+            end
+            if blocked[1] and blocked[2] then return true end
+        end
+    end
+    return false
+end
+
 -- Sampling is performed only after beam/mode filtering. Each candidate gets two
 -- offset rays; at least one must be clear. Tests are asynchronous and
 -- capped per processing tick across both antennas.
@@ -201,7 +263,7 @@ local function obstruction(tx, candidate, pos, now, budget)
             local from = tx.position
             local handle = StartShapeTestLosProbe(from.x, from.y, from.z, endpoint.x, endpoint.y, endpoint.z,
                 339, tx.vehicle, 4)
-            entry.pending[i] = { handle = handle, started = now, antenna = tx.antenna }
+            entry.pending[i] = { handle = handle, started = now, antenna = tx.antenna, from=from, to=endpoint }
             outstanding[tx.antenna] = outstanding[tx.antenna] + 1
             budget.left = budget.left - 1
         end
@@ -243,7 +305,10 @@ local function measure(tx, candidate, now, budget)
                 end
             end
         end
-        if not bestDelta or bestAngle > half then return nil end
+        if not bestDelta or bestAngle > half then
+            recordLOS(tx, target, pos, 'rejected', 'outside cone')
+            return nil
+        end
         delta, distance, angle = bestDelta, bestDistance, bestAngle
     end
     local unit = { x=delta.x/distance, y=delta.y/distance, z=delta.z/distance }
@@ -252,23 +317,72 @@ local function measure(tx, candidate, now, budget)
     -- Wraith's direction codes are vehicle-relative: code 1 points forward.
     -- Closing traffic points backward on the front antenna and forward on the rear.
     if tx.antenna == 'front' then dir = dir == 1 and 2 or 1 end
-    if speed < 0.1 then return nil end
-    local traffic = state[tx.antenna].traffic
-    local previous = traffic[target]
-    local priorLane = previous and now >= previous.time and now - previous.time <= cfg.trafficHoldTime and previous.lane or nil
-    local lane, confident = M.traffic(patrolVelocity, GetEntityForwardVector(tx.vehicle), targetVelocity,
-        GetEntityForwardVector(target), priorLane)
-    if confident then traffic[target] = { lane = lane, time = now }
-    elseif not lane then traffic[target] = nil end
-    if not lane or distance > tx.range * RADAR:GetSettingValue(lane)
-        or not RADAR:CheckVehicleDataFitsMode(tx.antenna, lane) then return nil end
+    -- A moving vehicle can have no measurable radial speed when travelling
+    -- perpendicular to the beam. Keep tracking it and show zero in that case.
+    if M.dot(targetVelocity, targetVelocity) < 0.01 then
+        recordLOS(tx, target, pos, 'rejected', 'target stationary')
+        return nil
+    end
+    -- Operator modes follow actual relative closing/receding motion.
+    local relative = { x=targetVelocity.x-patrolVelocity.x, y=targetVelocity.y-patrolVelocity.y,
+        z=targetVelocity.z-patrolVelocity.z }
+    local radial = M.dot(relative, unit)
+    local lane = radial < -0.01 and 'opp' or (radial > 0.01 and 'same' or nil)
+    local mode = RADAR:GetAntennaMode(tx.antenna)
+    local relativeSpeed = math.sqrt(M.dot(relative, relative))
+    -- Cross traffic has little radial motion and reverses its radial sign as
+    -- it crosses the antenna axis. Both directional modes can observe it.
+    if relativeSpeed > 0.1 and math.abs(radial) / relativeSpeed <= 0.3 and mode ~= 3 then
+        lane = mode == 1 and 'same' or 'opp'
+    elseif not lane then
+        lane = mode == 1 and 'same' or 'opp'
+    end
+    if math.abs(radial) <= 0.01 then dir = 0 end
+    if not RADAR:CheckVehicleDataFitsMode(tx.antenna, lane) then
+        recordLOS(tx, target, pos, 'rejected', 'direction mode')
+        return nil
+    end
+    if distance > tx.range * RADAR:GetSettingValue(lane) then
+        recordLOS(tx, target, pos, 'rejected', 'sensitivity range')
+        return nil
+    end
+    local function blocked(reason)
+        recordLOS(tx, target, pos, 'blocked', reason)
+        local st = state[tx.antenna]
+        if st.peak and st.peak.veh == target then st.peak = nil end
+        return nil
+    end
+    if not HasCollisionLoadedAroundEntity(tx.vehicle) or not HasCollisionLoadedAroundEntity(target) then return blocked('collision not loaded') end
+    if not HasEntityClearLosToEntity(tx.vehicle, target, 17) then return blocked('entity LOS') end
+    if vehicleObstructs(tx, candidate) then return blocked('vehicle obstruction') end
     local factor = obstruction(tx, candidate, pos, now, budget)
-    if not factor then return nil end
+    local entry = state[tx.antenna].probes[target]
+    if factor == 0 then
+        recordLOS(tx, target, pos, 'blocked', 'collision probes', entry and entry.debugSamples)
+        local st = state[tx.antenna]
+        if st.peak and st.peak.veh == target then st.peak = nil end
+        return nil
+    end
+    if not factor then
+        local samples = {}
+        if entry and entry.pending then
+            for i, probe in pairs(entry.pending) do samples[i] = { from=probe.from, to=probe.to, status='pending' } end
+        end
+        recordLOS(tx, target, pos, 'pending', 'collision probes', samples)
+        return nil
+    end
+    recordLOS(tx, target, pos, 'clear', 'collision probes', entry and entry.debugSamples)
     local _, size = RADAR:GetDynamicRadius(target)
-    local signal = M.strength(tx, size, distance, angle, half, factor)
+    local model = candidate.identity.model
+    local reflectivity = IsThisModelABike(model) and (cfg.motorcycleReflectivity or 0.3)
+        or IsThisModelABicycle(model) and (cfg.bicycleReflectivity or 0.15) or 1.0
+    local signal = M.strength(tx, size, distance, angle, half, factor * reflectivity)
     local st = state[tx.antenna]
     local retained = st.strong == target
-    if not M.accept(signal, retained, cfg) then return nil end
+    if not M.accept(signal, retained, cfg) then
+        recordLOS(tx, target, pos, 'rejected', 'signal below threshold')
+        return nil
+    end
     return { veh = target, identity = candidate.identity, speed = speed, size = signal, signal = signal,
         rayType = lane, dir = dir, time = now, vehicle = tx.vehicle, generation = generation,
         dopplerHz = M.displayBeat(speed, tx.frequencyGHz), line = unit }
@@ -320,6 +434,14 @@ local function process(now)
         -- A faster reading replaces it and restarts the timer; no queue exists.
         if RADAR:IsFastDisplayEnabled() then
             if st.peak and (now < st.peak.time or now >= st.peak.expires) then st.peak = nil end
+            -- A captured target cannot remain on the opposite antenna after passing the cruiser.
+            if st.peak and validVehicle(st.peak.veh, st.peak.identity) then
+                local targetPos = GetEntityCoords(st.peak.veh)
+                local patrolPos = GetEntityCoords(w.tx.vehicle)
+                local forward = GetEntityForwardVector(w.tx.vehicle)
+                local side = (targetPos.x - patrolPos.x) * forward.x + (targetPos.y - patrolPos.y) * forward.y
+                if (w.ant == 'front' and side <= 0) or (w.ant == 'rear' and side >= 0) then st.peak = nil end
+            end
             if live and (not st.peak or live.speed > st.peak.speed) then
                 st.peak = { veh=live.veh, identity=live.identity, speed=live.speed, dir=live.dir,
                     rayType=live.rayType, vehicle=live.vehicle, generation=live.generation,

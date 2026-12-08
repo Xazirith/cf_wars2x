@@ -40,6 +40,18 @@ function M.traffic(patrolVelocity, patrolForward, targetVelocity, targetForward,
     return previous, false -- callers limit retention in the ambiguous band
 end
 
+-- Intersect a finite beam sample with a vehicle-sized vertical cylinder.
+function M.vehicleBlocksSegment(from, to, center, radius, halfHeight)
+    local dx, dy = to.x - from.x, to.y - from.y
+    local length2 = dx * dx + dy * dy
+    if length2 < 0.001 then return false end
+    local t = ((center.x - from.x) * dx + (center.y - from.y) * dy) / length2
+    if t <= 0 or t >= 1 then return false end
+    local x, y = from.x + t * dx - center.x, from.y + t * dy - center.y
+    local z = from.z + t * (to.z - from.z)
+    return x*x + y*y <= radius*radius and math.abs(z - center.z) <= halfHeight
+end
+
 function M.strength(profile, size, distance, angle, half, attenuation)
     local angular = math.exp(-profile.offAxis * (angle / half)^2)
     return profile.power * profile.sensitivity * math.max(0.25, size / 9.0) * angular
